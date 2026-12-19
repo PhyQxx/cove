@@ -4,6 +4,13 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.46.0 (2026-12-19)
+
+Changes since `v0.45.0`.
+
+- fix(quota): prefer ZCode plan accounts over generic API rules (#306)
+- feat(bots): support message queuing and steering for local and remote bots (#307)
+
 ## mobile-v0.8.0 (2026-12-19)
 
 ### iOS
