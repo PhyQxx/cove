@@ -476,7 +476,14 @@ func (s quotaSource) zcodeV2LoginCtx(ctx context.Context, dir string) (zcodeLogi
 				return zcodeLogin{configured: true}, err
 			}
 			if tok := stripBearerPrefix(jwt); tok != "" {
-				return zcodeLogin{startToken: tok, configured: true}, nil
+				// Attach any generic API rule as a fallback so a ZCode session JWT
+				// without an active Start Plan balance does not block direct rule quota.
+				login := zcodeLogin{startToken: tok, configured: true}
+				if fallback, err := readRuleLogin(false); err == nil {
+					login.host = fallback.host
+					login.key = fallback.key
+				}
+				return login, nil
 			}
 		}
 	}
