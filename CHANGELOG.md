@@ -4,6 +4,14 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.46.1 (2026-12-20)
+
+Changes since `v0.46.0`.
+
+- fix(agent,ui): eliminate stalls when stopping active sessions (#310)
+- docs(readme): refresh banner-v3 and add Bots showcase (#309)
+- fix(ui): tick running status pill elapsed time every second (#308)
+
 ## v0.46.0 (2026-12-19)
 
 Changes since `v0.45.0`.
