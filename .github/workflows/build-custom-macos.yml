@@ -1,0 +1,75 @@
+name: Build Custom macOS
+
+on:
+  push:
+    branches:
+      - my-custom
+    paths-ignore:
+      - '.github/workflows/sync-upstream.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version label (defaults to <latest-tag>-custom.<short-sha>)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-custom-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  build-macos:
+    name: Package macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64
+          - amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve build version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+          else
+            BASE_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo 'v0.0.0')"
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            VERSION="${BASE_TAG}-custom.${SHORT_SHA}"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Package macOS .app, .dmg, and .zip (ad-hoc signed)
+        run: |
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh "${{ steps.meta.outputs.version }}" "${{ matrix.arch }}" dist
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cove-custom-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          retention-days: 14
+          if-no-files-found: error

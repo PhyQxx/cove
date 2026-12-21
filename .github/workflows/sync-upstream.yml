@@ -1,0 +1,86 @@
+name: Sync Upstream to my-custom
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/murongg/cove.git
+  UPSTREAM_BRANCH: main
+  CUSTOM_BRANCH: my-custom
+  NOTIFY_USER: PhyQxx
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout custom branch
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.CUSTOM_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || github.token }}
+
+      - name: Sync upstream into custom branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "$UPSTREAM_REPO"
+          git fetch upstream "$UPSTREAM_BRANCH"
+
+          # Fast-forward clean mirror branch (non-blocking if workflow changes require SYNC_PAT)
+          git push origin "upstream/${UPSTREAM_BRANCH}:refs/heads/${UPSTREAM_BRANCH}" || \
+            echo "Skipped updating ${UPSTREAM_BRANCH} (may require SYNC_PAT for workflow file changes)"
+
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+            echo "${CUSTOM_BRANCH} is already up to date with upstream/${UPSTREAM_BRANCH}."
+            exit 0
+          fi
+
+          UPSTREAM_SHA="$(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+
+          create_or_comment_issue() {
+            local title="$1"
+            local body="$2"
+            local existing
+            existing="$(gh issue list -R "$REPO" --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1 || true)"
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" -R "$REPO" --body "$body"
+            else
+              gh issue create -R "$REPO" --title "$title" --body "$body"
+            fi
+          }
+
+          if git merge --no-edit "upstream/${UPSTREAM_BRANCH}"; then
+            if git push origin "$CUSTOM_BRANCH" 2>push_err.log; then
+              echo "Merged upstream/${UPSTREAM_BRANCH} (${UPSTREAM_SHA}) into ${CUSTOM_BRANCH} and pushed."
+              exit 0
+            else
+              PUSH_ERR="$(cat push_err.log)"
+              BODY="$(printf '@%s Merging `upstream/%s` (`%s`) succeeded locally with no conflicts, but pushing to `%s` was blocked.\n\nThis usually happens when upstream modified `.github/workflows/*` and `SYNC_PAT` (Classic PAT with `repo` and `workflow` scopes) is not configured.\n\n### Error\n```\n%s\n```\n\n### How to fix\n1. Add a Classic PAT with `repo` + `workflow` scopes as Actions secret **`SYNC_PAT`**.\n2. Or sync locally:\n```bash\ngit checkout %s\ngit fetch upstream %s\ngit merge upstream/%s\ngit push origin %s\n```' "$NOTIFY_USER" "$UPSTREAM_BRANCH" "$UPSTREAM_SHA" "$CUSTOM_BRANCH" "$PUSH_ERR" "$CUSTOM_BRANCH" "$UPSTREAM_BRANCH" "$UPSTREAM_BRANCH" "$CUSTOM_BRANCH")"
+              create_or_comment_issue "Auto-sync push blocked (upstream modified workflow files)" "$BODY"
+              exit 1
+            fi
+          else
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            git merge --abort || true
+            BODY="$(printf '@%s Automatic merge of `upstream/%s` (`%s`) into `%s` encountered conflicts.\n\n### Conflicting files\n```\n%s\n```\n\n### How to resolve locally\n```bash\ngit checkout %s\ngit fetch upstream %s\ngit merge upstream/%s\n# Resolve conflicts above, then:\ngit add .\ngit commit\ngit push origin %s\n```' "$NOTIFY_USER" "$UPSTREAM_BRANCH" "$UPSTREAM_SHA" "$CUSTOM_BRANCH" "$CONFLICTS" "$CUSTOM_BRANCH" "$UPSTREAM_BRANCH" "$UPSTREAM_BRANCH" "$CUSTOM_BRANCH")"
+            create_or_comment_issue "Auto-sync conflict with upstream/${UPSTREAM_BRANCH}" "$BODY"
+            exit 1
+          fi
