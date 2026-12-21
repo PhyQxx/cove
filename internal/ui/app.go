@@ -3568,14 +3568,16 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	if repo.NonGit {
-		// Non-Git and multi-repo parent folders always launch directly in the folder.
+	if !repo.supportsWorktrees() {
+		// Plain non-Git folders always launch directly in the folder.
 		effectiveMode = NewSessionMainRepo
 	}
-	bases := a.repoBranches(repo)
 	base := ""
-	if len(bases) > 0 {
-		base = bases[tab.NewBranchIdx%len(bases)]
+	if !repo.NonGit {
+		bases := a.repoBranches(repo)
+		if len(bases) > 0 {
+			base = bases[tab.NewBranchIdx%len(bases)]
+		}
 	}
 	slug := a.branchSlugForPrompt(titleSrc)
 	branch := "task/" + slug
@@ -3728,7 +3730,9 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 
-	a.rememberRepoBranch(repo, base)
+	if !repo.NonGit {
+		a.rememberRepoBranch(repo, base)
+	}
 
 	// Case 3: New isolated Git worktree.
 	if !repo.IsDemo && a.Runner != nil {
@@ -4058,9 +4062,9 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 
 	base := ""
 	targetMode := 0
-	if repo.NonGit {
+	if !repo.supportsWorktrees() {
 		targetMode = 1
-	} else {
+	} else if !repo.NonGit {
 		base = a.preferredBaseBranch(repo)
 	}
 	prov := a.preferredAgent(a.selectableAgents()).Provider
@@ -4105,7 +4109,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		effort = a.defaultEffortFor(prov)
 	}
 	targetMode := a.NewWorktree.TargetMode
-	if repo.NonGit {
+	if !repo.supportsWorktrees() {
 		targetMode = 1
 	}
 	a.NewWorktree.Open = false
@@ -4183,7 +4187,9 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		branch = "feat/" + slug
 	}
 
-	a.rememberRepoBranch(repo, baseBranch)
+	if !repo.NonGit {
+		a.rememberRepoBranch(repo, baseBranch)
+	}
 
 	wt := repo.Path + "/.worktrees/" + slug
 	if !repo.IsDemo {
