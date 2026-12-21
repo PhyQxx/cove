@@ -2293,6 +2293,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						a.markCopied(copyKey)
 					})
 
+					a.relayButton(pal, pane.ID+"-"+tab.ID+"-"+m.ID, tab, displayText)
 					if canRetry {
 						retryBtn := ui.ButtonBase().Key("retry-msg-"+m.ID).
 							Style(
