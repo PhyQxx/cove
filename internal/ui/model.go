@@ -377,6 +377,11 @@ type Message struct {
 	PlanOpen           bool
 	Questions          *QuestionCardState
 	LiveQuestions      []*QuestionCardState
+	usageCounter       string
+	usageBase          int
+	usageDay           string
+	usageModel         string
+	usageInherited     bool
 	Usage              *MessageUsage
 	Suggestions        []string
 	InlineDiff         *InlineDiffBlock
@@ -544,6 +549,7 @@ type Thread struct {
 	outputRev         *ui.Signal[int]
 	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
+	earlierUsage      []config.UsageTotal
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 	savedMsgQuickSig  uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
 	savedMsgTurnRev   int

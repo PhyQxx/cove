@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -607,6 +608,11 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					CreatedAt:        sm.CreatedAt,
 					WorkDuration:     sm.WorkDuration,
 					backgroundRun:    sm.BackgroundRun,
+					usageCounter:     sm.UsageCounter,
+					usageBase:        sm.UsageBase,
+					usageDay:         sm.UsageDay,
+					usageModel:       sm.UsageModel,
+					usageInherited:   sm.UsageInherited,
 					Usage:            (*MessageUsage)(sm.Usage),
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
 					CI:               slices.Clone(sm.CI),
@@ -770,6 +776,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 			}
 			if len(restoredMsgs) > 0 {
+				th.earlierUsage = st.Messages[0].EarlierUsage
 				if config.HasThreadMessagesFile(path, thID) {
 					th.savedMsgFP = threadMessagesFingerprint(th)
 					th.savedMsgQuickSig = threadMessagesQuickSig(th)
@@ -947,6 +954,11 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			WorkDuration:     m.WorkDuration,
 			BackgroundRun:    m.backgroundRun,
 			Questions:        m.savedQuestions(),
+			UsageCounter:     m.usageCounter,
+			UsageBase:        m.usageBase,
+			UsageDay:         m.usageDay,
+			UsageModel:       m.usageModel,
+			UsageInherited:   m.usageInherited,
 			Usage:            (*config.SavedUsage)(m.Usage),
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			CI:               slices.Clone(m.CI),
@@ -988,6 +1000,21 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 		}
 		sm.Tools = savedToolItems(m, true)
 		savedMsgs = append(savedMsgs, sm)
+	}
+	// Store the summary with the same atomic write as the messages it excludes.
+	earlier, previous := th.usageTotals(th.Messages[:start])
+	savedMsgs[0].EarlierUsage = earlier
+	// Legacy Codex turns lack a per-turn baseline. Carry it across the cut once.
+	if previous > 0 && th.Provider == ProviderCodex {
+		for i, m := range savedMsgs {
+			if m.Usage == nil || m.IsUser {
+				continue
+			}
+			if m.UsageDay == "" && (m.Usage.ContextWindow > 0 || m.Usage.ContextUsed > 0) {
+				savedMsgs[i].UsageBase = previous
+			}
+			break
+		}
 	}
 	return savedMsgs
 }
@@ -1062,6 +1089,11 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 			h = fnvMixStr(h, m.backgroundRun.ID)
 		}
 		if m.Usage != nil {
+			h = fnvMixStr(h, m.usageCounter)
+			h = fnvMix64(h, uint64(m.usageBase))
+			h = fnvMixStr(h, m.usageDay)
+			h = fnvMixStr(h, m.usageModel)
+			h = fnvMix64(h, math.Float64bits(m.Usage.CostUSD))
 			h = fnvMix64(h, uint64(m.Usage.TotalTokens))
 			h = fnvMix64(h, uint64(m.Usage.OutputTokens))
 		}
@@ -1176,6 +1208,13 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep(m.backgroundRun.ID)
 		}
 		if m.Usage != nil {
+			writeSep(m.usageCounter)
+			writeSep(strconv.Itoa(m.usageBase))
+			writeSep(m.usageDay)
+			writeSep(m.usageModel)
+			if m.usageInherited {
+				writeSep("inherited")
+			}
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
 				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
 		}
