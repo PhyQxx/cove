@@ -4,6 +4,18 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.48.0 (2026-12-21)
+
+Changes since `v0.47.0`.
+
+- feat(usage): group tokens and reported costs by project, model or day (#321)
+- feat(ui): forward messages between local and connected sessions (#319)
+- feat(git): manage colocated Jujutsu workspaces with jj (#318)
+- feat(ui): search session messages from the command palette (#317)
+- feat(sidebar): show running sessions in collapsed projects and worktrees (#327)
+- feat(git): select files in the desktop commit dialog (#316)
+- feat(ui): preview and restore worktree checkpoints from chat turns (#315)
+
 ## v0.47.0 (2026-12-21)
 
 Changes since `v0.46.1`.
