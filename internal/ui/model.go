@@ -107,6 +107,10 @@ func (r Repo) isMultiRepo() bool {
 	return r.NonGit && len(r.SubRepos) > 0
 }
 
+func (r Repo) supportsWorktrees() bool {
+	return !r.NonGit || r.isMultiRepo()
+}
+
 // mainDirBranch returns the branch or Jujutsu bookmark currently checked out
 // in the repository's main directory. When a real repository has been scanned
 // on a detached HEAD with no detectable working branch/bookmark, it returns ""
@@ -354,6 +358,7 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
+	CreatedAt          time.Time
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool
@@ -374,6 +379,11 @@ type Message struct {
 	PlanOpen           bool
 	Questions          *QuestionCardState
 	LiveQuestions      []*QuestionCardState
+	usageCounter       string
+	usageBase          int
+	usageDay           string
+	usageModel         string
+	usageInherited     bool
 	Usage              *MessageUsage
 	Suggestions        []string
 	InlineDiff         *InlineDiffBlock
@@ -471,6 +481,7 @@ type Thread struct {
 	HandoffGoal       string
 	cacheGeneration   string
 	Unread            bool
+	TaskDone          bool
 	manualUnread      bool // Runtime-only: true when explicitly marked unread by the user.
 	ID                string
 	RepoID            string
@@ -540,6 +551,7 @@ type Thread struct {
 	outputRev         *ui.Signal[int]
 	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
+	earlierUsage      []config.UsageTotal
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 	savedMsgQuickSig  uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
 	savedMsgTurnRev   int

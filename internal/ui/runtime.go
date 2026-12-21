@@ -123,12 +123,21 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 		if err != nil {
 			return
 		}
+		subRels := repoSubRepoRels(info)
+		hasWorktrees := info.IsGit || len(subRels) > 0
 		var wts []git.WorktreeInfo
 		if info.IsGit {
 			wts, err = git.ListWorktrees(context.Background(), repo.Path)
 			if err != nil {
 				return
 			}
+		} else if len(subRels) > 0 {
+			wts, err = git.ListMultiRepoWorktrees(context.Background(), repo.Path, subRels)
+			if err != nil {
+				return
+			}
+		}
+		if hasWorktrees {
 			// Git may report a long Windows path for a checkout saved with an 8.3 name.
 			registered := make(map[string]os.FileInfo, len(wts))
 			for _, wt := range wts {
@@ -154,7 +163,6 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				}
 			}
 		}
-		subRels := repoSubRepoRels(info)
 		a.runOnUI(func() {
 			r := a.repoByID(repo.ID)
 			if r == nil || r.Path != repo.Path || r.scanSeq != seq {
@@ -171,7 +179,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			r.CurrentBranch, r.DetachedHead = info.CurrentBranch, info.DetachedHead
 			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
 			r.NonGit, r.SubRepos = !info.IsGit, subRels
-			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
+			if hasWorktrees && a.reconcileWorktrees(repo.ID, paths, wts) {
 				changed = true
 			}
 			for _, wt := range wts {
@@ -684,9 +692,12 @@ func (a *App) confirmFolderImportAsWorkspace() {
 	a.FolderImport.Open = false
 	repo := a.registerRealRepo(info)
 	a.savePreferences()
+	if a.Win != nil {
+		a.syncRealRepoAsync(repo)
+	}
 	tab := a.openBlankTab(a.focusedPane())
 	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
-	tab.NewSessionMode = NewSessionMainRepo
+	tab.NewSessionMode = NewSessionWorktree
 	tab.NewBranchIdx = 0
 	tab.clearWorktreeTarget()
 	a.Sync()
@@ -874,8 +885,19 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 	branch := th.Branch
 	baseBranch := th.BaseBranch
 	runSetup := a.RunSetupScript
+	isMulti := repo.isMultiRepo()
+	subRepos := slices.Clone(repo.SubRepos)
 	go func() {
-		finalBranch, finalWt, logs, err := git.CreateWorktree(context.Background(), repo.Path, wtPath, branch, baseBranch, runSetup)
+		var (
+			finalBranch, finalWt string
+			logs                 []string
+			err                  error
+		)
+		if isMulti {
+			finalBranch, finalWt, logs, err = git.CreateMultiRepoWorktree(context.Background(), repo.Path, subRepos, wtPath, branch, runSetup)
+		} else {
+			finalBranch, finalWt, logs, err = git.CreateWorktree(context.Background(), repo.Path, wtPath, branch, baseBranch, runSetup)
+		}
 		a.runOnUI(func() {
 			th.WorktreeCreating = false
 			th.TerminalLogs = append(th.TerminalLogs, logs...)
@@ -918,15 +940,33 @@ func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, pro
 func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
 	a.publishRemoteEvent("thread.created", map[string]string{"thread_id": th.ID})
 	runSetup := a.RunSetupScript
+	isMulti := repo.isMultiRepo()
+	subRepos := slices.Clone(repo.SubRepos)
 	go func() {
-		finalBranch, finalWt, logs, err := git.CreateWorktree(
-			context.Background(),
-			repo.Path,
-			th.WorktreePath,
-			th.Branch,
-			th.BaseBranch,
-			runSetup,
+		var (
+			finalBranch, finalWt string
+			logs                 []string
+			err                  error
 		)
+		if isMulti {
+			finalBranch, finalWt, logs, err = git.CreateMultiRepoWorktree(
+				context.Background(),
+				repo.Path,
+				subRepos,
+				th.WorktreePath,
+				th.Branch,
+				runSetup,
+			)
+		} else {
+			finalBranch, finalWt, logs, err = git.CreateWorktree(
+				context.Background(),
+				repo.Path,
+				th.WorktreePath,
+				th.Branch,
+				th.BaseBranch,
+				runSetup,
+			)
+		}
 		a.runOnUI(func() {
 			th.TerminalLogs = append(th.TerminalLogs, logs...)
 			if err != nil {
@@ -977,6 +1017,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.AgentTermCmd = ""
 	th.AgentTermErr = ""
 
+	th.TaskDone = false
 	th.Status = StatusRunning
 	now := time.Now()
 	th.StartedAt = now
@@ -1521,6 +1562,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventUsage:
 		if ev.Usage != nil {
+			msg.recordUsageSource(th, ev.Usage.ContextWindow > 0 || ev.Usage.ContextUsed > 0)
 			ctxUsed := ev.Usage.ContextUsed
 			ctxWin := ev.Usage.ContextWindow
 			if ctxWin == 0 && th.Provider == ProviderCodeBuddy && th.ContextOptions != nil {
@@ -2316,7 +2358,8 @@ func diffChangedPaths(before map[string]string, after []git.FileChange) []string
 	return changed
 }
 
-func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
+func (a *App) commitAndPushThread(th *Thread, modal CommitModalState) {
+	message, push := modal.Message, modal.Push
 	if th == nil || !a.threadCanCommit(th) {
 		return
 	}
@@ -2336,7 +2379,14 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 	branch := th.Branch
 	reply := th.latestReply()
 	go func() {
-		summary, pushed, err := git.CommitWithPushStatus(context.Background(), wt, branch, msg, push)
+		var summary string
+		var pushed bool
+		var err error
+		if modal.jj {
+			summary, pushed, err = git.CommitWithPushStatus(context.Background(), wt, branch, msg, push)
+		} else {
+			summary, pushed, err = git.CommitSelected(context.Background(), wt, branch, msg, push, modal.selected)
+		}
 		a.runOnUI(func() {
 			if err != nil {
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())

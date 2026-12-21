@@ -4,6 +4,40 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.49.0 (2026-12-21)
+
+Changes since `v0.48.0`.
+
+- feat(ui): quote and annotate selections in Markdown preview and diff panels (#338)
+- fix(bots): isolate composer drafts and attachments per conversation (#334)
+- fix(bots): overhaul auto memory distillation, tidy catch-up, and idle auto-reset (#337)
+- fix(bots): capture and expand tool call output in bot worklog (#336)
+- fix(ui): render checkerboard backdrop and border for transparent inline images (#335)
+- fix(ui): align remote bots sidebar and header with window title bar insets (#333)
+- feat(git,ui): support composite virtual worktrees for multi-repo workspaces (#332)
+- perf(ui): remove message search, turn checkpoints and port polling (#331)
+
+## v0.48.0 (2026-12-21)
+
+Changes since `v0.47.0`.
+
+- feat(usage): group tokens and reported costs by project, model or day (#321)
+- feat(ui): forward messages between local and connected sessions (#319)
+- feat(git): manage colocated Jujutsu workspaces with jj (#318)
+- feat(ui): search session messages from the command palette (#317)
+- feat(sidebar): show running sessions in collapsed projects and worktrees (#327)
+- feat(git): select files in the desktop commit dialog (#316)
+- feat(ui): preview and restore worktree checkpoints from chat turns (#315)
+
+## v0.47.0 (2026-12-21)
+
+Changes since `v0.46.1`.
+
+- feat(ui): show local worktree ports and conflicts in the terminal (#320)
+- feat(inbox): organize local sessions on a task board (#314)
+- feat(chat): quote selected text in desktop agent and bot replies (#322)
+- feat(ui): recognize Feishu and common engineering platform links (#312)
+
 ## v0.46.1 (2026-12-20)
 
 Changes since `v0.46.0`.

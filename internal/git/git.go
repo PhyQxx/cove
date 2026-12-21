@@ -99,7 +99,9 @@ func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error)
 			curPath = strings.TrimPrefix(line, "worktree ")
 		} else if strings.HasPrefix(line, "branch ") {
 			ref := strings.TrimPrefix(line, "branch ")
-			curBranch = strings.TrimPrefix(ref, "refs/heads/")
+			if ref != "refs/jj/root" {
+				curBranch = strings.TrimPrefix(ref, "refs/heads/")
+			}
 		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
 			// Git can still list a checkout after its parent directory was removed.
 			curPath, curBranch = "", ""
@@ -313,7 +315,12 @@ func MultiRepoStatusAndDiffs(ctx context.Context, workspaceRoot string, subRepoR
 		return nil, fmt.Errorf("workspace directory not found: %s", root)
 	}
 	rels := subRepoRels
-	if len(rels) == 0 {
+	if manifest, err := ReadMultiRepoWorktreeManifest(root); err == nil && len(manifest.SubRepos) > 0 {
+		rels = make([]string, 0, len(manifest.SubRepos))
+		for _, sub := range manifest.SubRepos {
+			rels = append(rels, sub.RelPath)
+		}
+	} else if len(rels) == 0 {
 		rels = DiscoverSubRepoRelPaths(root)
 	}
 	if len(rels) == 0 {
@@ -346,8 +353,19 @@ func MultiRepoFileDiffAgainstBase(ctx context.Context, workspaceRoot string, sub
 		return nil, nil
 	}
 	root := expandHome(workspaceRoot)
+	baseByRel := map[string]string{}
 	rels := subRepoRels
-	if len(rels) == 0 {
+	if manifest, err := ReadMultiRepoWorktreeManifest(root); err == nil && len(manifest.SubRepos) > 0 {
+		rels = make([]string, 0, len(manifest.SubRepos))
+		for _, sub := range manifest.SubRepos {
+			clean := strings.Trim(filepath.ToSlash(strings.TrimSpace(sub.RelPath)), "/")
+			if clean == "" {
+				continue
+			}
+			rels = append(rels, clean)
+			baseByRel[clean] = sub.BaseBranch
+		}
+	} else if len(rels) == 0 {
 		rels = DiscoverSubRepoRelPaths(root)
 	}
 	for _, rel := range rels {
@@ -360,7 +378,7 @@ func MultiRepoFileDiffAgainstBase(ctx context.Context, workspaceRoot string, sub
 			continue
 		}
 		inner := strings.TrimPrefix(target, prefix)
-		ch, err := FileDiffAgainstBase(ctx, filepath.Join(root, filepath.FromSlash(cleanRel)), "", inner)
+		ch, err := FileDiffAgainstBase(ctx, filepath.Join(root, filepath.FromSlash(cleanRel)), baseByRel[cleanRel], inner)
 		if err != nil || ch == nil {
 			return ch, err
 		}
@@ -524,18 +542,24 @@ func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBra
 
 	startPoint := resolveStartPoint(ctx, root, baseBranch)
 	var logs []string
-	var args []string
-	if startPoint != "" {
-		args = []string{"worktree", "add", "-b", finalBranch, finalWt, startPoint}
+	if hasJJMetadata(root) {
+		logs = append(logs, "[worktree] jj workspace add --colocate --name "+finalBranch+" "+finalWt)
+		if err := addJJWorkspace(ctx, root, finalWt, finalBranch, startPoint); err != nil {
+			return finalBranch, finalWt, logs, err
+		}
 	} else {
-		// Unborn repository (no commits yet): create an orphan worktree explicitly.
-		args = []string{"worktree", "add", "--orphan", "-b", finalBranch, finalWt}
+		var args []string
+		if startPoint != "" {
+			args = []string{"worktree", "add", "-b", finalBranch, finalWt, startPoint}
+		} else {
+			// Unborn repository (no commits yet): create an orphan worktree explicitly.
+			args = []string{"worktree", "add", "--orphan", "-b", finalBranch, finalWt}
+		}
+		logs = append(logs, "[worktree] git "+strings.Join(args, " "))
+		if out, err := runGit(ctx, root, args...); err != nil {
+			return finalBranch, finalWt, logs, fmt.Errorf("git worktree add: %w (%s)", err, strings.TrimSpace(out))
+		}
 	}
-	logs = append(logs, "[worktree] git "+strings.Join(args, " "))
-	if out, err := runGit(ctx, root, args...); err != nil {
-		return finalBranch, finalWt, logs, fmt.Errorf("git worktree add: %w (%s)", err, strings.TrimSpace(out))
-	}
-
 	if runSetup {
 		// Symlink common untracked env files into the new worktree like Orca.
 		for _, envName := range []string{".env", ".env.local"} {
@@ -1306,6 +1330,9 @@ func CommitWithPushStatus(ctx context.Context, worktreePath, branch, message str
 	if message == "" {
 		message = "chore: update " + branch
 	}
+	if hasJJMetadata(wt) {
+		return commitJJ(ctx, wt, branch, message, push)
+	}
 	if _, err := runGit(ctx, wt, "add", "-A"); err != nil {
 		return "", false, fmt.Errorf("git add: %w", err)
 	}
@@ -1321,6 +1348,10 @@ func CommitWithPushStatus(ctx context.Context, worktreePath, branch, message str
 		committed = true
 	}
 
+	return finishCommit(ctx, wt, branch, push, committed)
+}
+
+func finishCommit(ctx context.Context, wt, branch string, push, committed bool) (string, bool, error) {
 	if !push {
 		if committed {
 			return "Committed to " + branch, false, nil
@@ -1526,10 +1557,10 @@ func gitCommandEnv() []string {
 	)
 }
 
-func runGitBinary(ctx context.Context, bin, dir string, args ...string) (string, string, error) {
+func runGitBinary(ctx context.Context, bin, dir string, env []string, args ...string) (string, string, error) {
 	cmd := backgroundCommand(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = gitCommandEnv()
+	cmd.Env = append(gitCommandEnv(), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1553,7 +1584,7 @@ func formatGitExecError(err error, msg string) error {
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return withGitBinary(func(bin string) (string, string, error) {
-		return runGitBinary(ctx, bin, dir, args...)
+		return runGitBinary(ctx, bin, dir, nil, args...)
 	})
 }
 

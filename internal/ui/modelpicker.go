@@ -371,14 +371,18 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
 									tab.NewRepoIdx = idx
 									pickedRepo := a.Repos[idx]
-									if pickedRepo.NonGit {
+									if !pickedRepo.supportsWorktrees() {
 										tab.NewBranchIdx = 0
 										if tab.NewSessionMode != NewSessionQuick {
 											tab.NewSessionMode = NewSessionMainRepo
 										}
 										tab.clearWorktreeTarget()
 									} else {
-										tab.NewBranchIdx = a.preferredBranchIndex(pickedRepo)
+										if pickedRepo.NonGit {
+											tab.NewBranchIdx = 0
+										} else {
+											tab.NewBranchIdx = a.preferredBranchIndex(pickedRepo)
+										}
 										if tab.NewSessionMode == NewSessionExistingWorktree {
 											tab.clearWorktreeTarget()
 											a.syncExistingWorktreeTarget(tab, pickedRepo)
@@ -1084,6 +1088,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		if m.Usage != nil {
 			u := *m.Usage
 			cp.Usage = &u
+			cp.usageInherited = true
 		}
 		if len(m.PlanSteps) > 0 {
 			cp.PlanSteps = append([]PlanStep(nil), m.PlanSteps...)

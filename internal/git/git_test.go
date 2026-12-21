@@ -1380,3 +1380,154 @@ func TestInspectRepoJJColocatedBookmarksAndFallbacks(t *testing.T) {
 		}
 	})
 }
+
+func TestCommitSelectedLiteralPaths(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runGit(t.Context(), dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	run("mv", "hello.go", "moved file.go")
+	if err := os.Remove(filepath.Join(dir, "remove_me.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"item[1]", "item1"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte("test"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := CommitFiles(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := map[CommitFile]bool{}
+	for _, file := range files {
+		switch file.Path {
+		case "moved file.go", "remove_me.txt", "item[1]":
+			selected[file] = true
+		}
+	}
+	_, _, err = CommitSelected(t.Context(), dir, "main", "selected", false, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := run("ls-tree", "--name-only", "HEAD"); got != "item[1]\nmoved file.go\n" {
+		t.Fatalf("unexpected tree %q", got)
+	}
+	if got := run("status", "--porcelain"); got != "?? .env\n?? item1\n" {
+		t.Fatalf("unexpected remaining changes %q", got)
+	}
+}
+
+func TestCommitSelectedRejectsStalePaths(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	before := HeadSHA(t.Context(), dir)
+	if err := os.Remove(filepath.Join(dir, "hello.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "hello.go"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hello.go", "private"), []byte("excluded"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, selected := range []map[CommitFile]bool{
+		{}, {{Path: "hello.go", Status: " D"}: true}, {{Path: "missing", Status: "??"}: true},
+	} {
+		if _, _, err := CommitSelected(t.Context(), dir, "main", "invalid", true, selected); err == nil || HeadSHA(t.Context(), dir) != before {
+			t.Fatalf("accepted invalid selection %v", selected)
+		}
+	}
+}
+
+func TestCommitSelectedRejectsRecreatedDeletion(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	if _, err := runGit(t.Context(), dir, "rm", "hello.go"); err != nil {
+		t.Fatal(err)
+	}
+	files, err := CommitFiles(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := map[CommitFile]bool{}
+	for _, f := range files {
+		if f.Path == "hello.go" {
+			selected[f] = true
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hello.go"), []byte("untracked replacement"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CommitSelected(t.Context(), dir, "main", "deleted", false, selected); err == nil {
+		t.Fatal("committed a replacement file as a deletion")
+	}
+}
+
+func TestCommitSelectedFromSubdirectory(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	sub := filepath.Join(dir, "src")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{dir, sub} {
+		if err := os.WriteFile(filepath.Join(root, "hello.go"), []byte("edited"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runGit(t.Context(), dir, "add", "src/hello.go"); err != nil {
+		t.Fatal(err)
+	}
+	selected := map[CommitFile]bool{{Path: "hello.go", Status: " M"}: true}
+	if _, _, err := CommitSelected(t.Context(), sub, "main", "root only", false, selected); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runGit(t.Context(), dir, "diff", "--name-only", "HEAD^", "HEAD"); err != nil || got != "hello.go\n" {
+		t.Fatalf("committed paths %q, %v", got, err)
+	}
+}
+
+func TestCommitSelectedRejectedHookPreservesIndex(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	ctx := t.Context()
+	hooks := t.TempDir()
+	if _, err := runGit(ctx, dir, "config", "core.hooksPath", hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	hello := filepath.Join(dir, "hello.go")
+	if err := os.WriteFile(hello, []byte("staged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, dir, "add", "hello.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hello, []byte("unstaged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := runGit(ctx, dir, "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := map[CommitFile]bool{{Path: ".env", Status: "??"}: true}
+	if _, _, err := CommitSelected(ctx, dir, "main", "rejected", false, selected); err == nil {
+		t.Fatal("commit should fail")
+	}
+	if after, err := runGit(ctx, dir, "status", "--porcelain"); err != nil || after != before {
+		t.Fatalf("status changed %q -> %q, %v", before, after, err)
+	}
+	if err := os.Remove(filepath.Join(hooks, "pre-commit")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CommitSelected(ctx, dir, "main", "retry", false, selected); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runGit(ctx, dir, "show", ":hello.go"); err != nil || got != "staged" {
+		t.Fatalf("partial staging lost: %q, %v", got, err)
+	}
+}

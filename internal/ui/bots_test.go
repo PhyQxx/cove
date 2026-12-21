@@ -4468,3 +4468,263 @@ func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
 		t.Fatal("Runner.Start must not be invoked after cancelling during MCP preparation")
 	}
 }
+
+func TestBotAutoResetSettingHandoverAndNoPerTurnDistill(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "UpkeepBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.AutoMemory {
+		_ = mgr.ToggleUpkeep(b.ID, "auto_memory")
+	}
+	chatID := b.Chats[0].ID
+
+	// 1. A normal completed turn without <remember> must NOT fire per-turn auto-distill.
+	var starts atomic.Int32
+	var gotPrompt string
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		starts.Add(1)
+		gotPrompt = req.Prompt
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			emit(agent.Event{Kind: agent.EventSession, SessionID: "sess-upkeep-1"})
+			emit(agent.Event{Kind: agent.EventText, Text: "Plain reply with no remember tag."})
+			emit(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	a.ensureBotsRuntimeWired(mgr)
+	a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Hello bot")
+	runKey := a.botRunKey(botViewChat, b.ID+":"+chatID)
+	frameUntil(t, tt, "turn finishes", func() bool { return !a.isBotRunActive(runKey) })
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("runner starts = %d, want 1 (no per-turn auto-distill)", got)
+	}
+
+	// 2. Verify buildBotTurnPrompt injects previous-session handover on first turn.
+	promptWithHandover := buildBotTurnPrompt(mgr.BotByID(b.ID), "en", "What's next?", true, "- Continue synthetic migration")
+	if !strings.Contains(promptWithHandover, "<previous_session_handover>") || !strings.Contains(promptWithHandover, "Continue synthetic migration") {
+		t.Fatalf("expected handover block in first-turn prompt, got %s", promptWithHandover)
+	}
+	if strings.Contains(gotPrompt, "<previous_session_handover>") {
+		t.Fatalf("unexpected handover block on initial turn without handover")
+	}
+
+	// 3. Render auto-reset divider with handover + Upkeep inspector control in Light & Dark themes.
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
+		Kind:        bots.MessageKindContextReset,
+		TriggerKind: bots.TriggerIdleReset,
+		BotID:       b.ID,
+		Text:        "- Continue synthetic migration",
+	})
+	a.openBotChat(b.ID, chatID)
+	st := a.ensureBotsState()
+	st.inspectorOpen = true
+	st.inspectorTab.Set(botInspMemory)
+	a.markBots()
+	tt.Frame()
+	a.botScrollState("insp:"+b.ID).ScrollTo(0, 700)
+	tt.Frame()
+
+	// Click the 12h auto-reset option and verify persistence.
+	if err := tt.Click(a.t("bots.autoResetIdle12h")); err != nil {
+		t.Fatalf("Click(autoResetIdle12h): %v", err)
+	}
+	tt.Frame()
+	if got := mgr.BotByID(b.ID).AutoResetMode; got != bots.AutoResetIdle12h {
+		t.Fatalf("AutoResetMode = %q after click, want %q", got, bots.AutoResetIdle12h)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-autoreset-light.png"), tt.Image())
+	}
+
+	// Verify Dark mode render stability with divider + handover + auto-reset controls.
+	a.ThemeMode = 2
+	a.markBots()
+	tt.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-autoreset-dark.png"), tt.Image())
+	}
+}
+
+func TestBotComposerDraftAndAttachmentsIsolatedAcrossViews(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.WaitBackgroundRuns()
+
+	botA, err := mgr.CreateBot(bots.CreateBotInput{Name: "Bot Alpha", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatA1 := botA.Chats[0].ID
+	chatA2, err := mgr.CreateChat(botA.ID, "Side Thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wkA, err := mgr.RegisterWorker(botA.ID, bots.BotWorker{
+		ChatID:   chatA1,
+		RepoName: "sample-repo",
+		Branch:   "bot/draft-test",
+		Title:    "Draft isolation worker",
+		Status:   "ready",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botB, err := mgr.CreateBot(bots.CreateBotInput{Name: "Bot Beta", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatB1 := botB.Chats[0].ID
+	grp, err := mgr.CreateGroup("Ops Group", []string{botA.ID, botB.ID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.InitBotsManager(mgr)
+	a.openBotChat(botA.ID, chatA1)
+	tt.Frame()
+
+	// Compose a draft and attachment in Bot Alpha's home chat.
+	st := a.ensureBotsState()
+	st.composerDraft.Set("secret draft for alpha")
+	attPath := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(attPath, []byte("alpha attachment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st.composerAttachments = []Attachment{{ID: "att-1", Name: "notes.txt", Path: attPath}}
+	tt.Frame()
+
+	// Switch to Bot Beta: composer must not leak Alpha's draft or attachments.
+	a.openBotChat(botB.ID, chatB1)
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft after switching to Bot Beta, got %q", got)
+	}
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected no attachments after switching to Bot Beta, got %d", len(st.composerAttachments))
+	}
+
+	// Attempting to send on Bot Beta with empty draft must not send Alpha's draft.
+	prevBetaMsgs := len(mgr.BotByID(botB.ID).Chats[0].Messages)
+	a.sendBotChatPrompt(botB.ID, chatB1)
+	if got := len(mgr.BotByID(botB.ID).Chats[0].Messages); got != prevBetaMsgs {
+		t.Fatalf("expected no message sent to Bot Beta when draft is empty, got %d (was %d)", got, prevBetaMsgs)
+	}
+
+	// Type separate drafts in Bot Beta, Bot Alpha chat 2, worker, and group.
+	st.composerDraft.Set("draft for beta")
+
+	a.openBotChat(botA.ID, chatA2.ID)
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft on Alpha chat 2, got %q", got)
+	}
+	st.composerDraft.Set("draft for alpha side chat")
+
+	a.openBotWorker(botA.ID, wkA.ID)
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft on worker view, got %q", got)
+	}
+	st.composerDraft.Set("draft for worker")
+
+	a.openBotGroup(grp.ID)
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft on group view, got %q", got)
+	}
+	st.composerDraft.Set("@all group draft")
+
+	// Switching back to Bot Alpha home chat restores both text and attachments.
+	a.openBotChat(botA.ID, chatA1)
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "secret draft for alpha" {
+		t.Fatalf("expected restored Alpha home draft, got %q", got)
+	}
+	if len(st.composerAttachments) != 1 || st.composerAttachments[0].ID != "att-1" {
+		t.Fatalf("expected restored Alpha home attachment, got %+v", st.composerAttachments)
+	}
+
+	// Sending in Bot Beta clears only Bot Beta's draft, preserving all other drafts.
+	a.openBotChat(botB.ID, chatB1)
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "draft for beta" {
+		t.Fatalf("expected restored Beta draft, got %q", got)
+	}
+	a.sendBotChatPrompt(botB.ID, chatB1)
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected Beta draft cleared after send, got %q", got)
+	}
+
+	a.openBotChat(botA.ID, chatA1)
+	if got := st.composerDraft.Peek(); got != "secret draft for alpha" || len(st.composerAttachments) != 1 {
+		t.Fatalf("expected Alpha home draft/attachment preserved after Beta send, got %q / %d", got, len(st.composerAttachments))
+	}
+	a.openBotChat(botA.ID, chatA2.ID)
+	if got := st.composerDraft.Peek(); got != "draft for alpha side chat" {
+		t.Fatalf("expected Alpha side chat draft preserved, got %q", got)
+	}
+	a.openBotWorker(botA.ID, wkA.ID)
+	if got := st.composerDraft.Peek(); got != "draft for worker" {
+		t.Fatalf("expected worker draft preserved, got %q", got)
+	}
+	a.openBotGroup(grp.ID)
+	if got := st.composerDraft.Peek(); got != "@all group draft" {
+		t.Fatalf("expected group draft preserved, got %q", got)
+	}
+
+	// End-to-end UI check matching issue #330 repro steps: click sidebar to switch
+	// between Bot Alpha and Bot Beta, focus composer, type real characters, switch,
+	// and press Enter — Bot Beta must not receive Bot Alpha's typed text.
+	st.clearComposerDraft("chat:" + botA.ID + ":" + chatA1)
+	st.clearComposerDraft("chat:" + botB.ID + ":" + chatB1)
+	a.openBotChat(botA.ID, chatA1)
+	tt.Frame()
+	placeholderA := a.tf("bots.composerPlaceholder", map[string]any{"name": botA.Name})
+	if err := tt.Click(placeholderA); err != nil {
+		t.Fatalf("focus Alpha composer %q: %v", placeholderA, err)
+	}
+	tt.Type("typed in alpha only")
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "typed in alpha only" {
+		t.Fatalf("expected typed draft in Alpha, got %q", got)
+	}
+	if err := tt.Click(botB.Name); err != nil {
+		t.Fatalf("click Bot Beta in sidebar: %v", err)
+	}
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft after clicking Bot Beta in sidebar, got %q", got)
+	}
+	placeholderB := a.tf("bots.composerPlaceholder", map[string]any{"name": botB.Name})
+	if err := tt.Click(placeholderB); err != nil {
+		t.Fatalf("focus Beta composer %q: %v", placeholderB, err)
+	}
+	betaMsgsBeforeEnter := len(mgr.BotByID(botB.ID).Chats[0].Messages)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := len(mgr.BotByID(botB.ID).Chats[0].Messages); got != betaMsgsBeforeEnter {
+		t.Fatalf("pressing Enter in Bot Beta unexpectedly sent a message (%d vs %d)", got, betaMsgsBeforeEnter)
+	}
+	if err := tt.Click(botA.Name); err != nil {
+		t.Fatalf("click Bot Alpha in sidebar: %v", err)
+	}
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "typed in alpha only" {
+		t.Fatalf("expected Alpha typed draft restored after clicking back, got %q", got)
+	}
+}

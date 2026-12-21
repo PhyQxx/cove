@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -185,6 +186,7 @@ type App struct {
 
 	// Persistent Cove Bots state & preferences.
 	bots                   *botsUIState
+	expandedBotTools       map[string]bool
 	BotsDir                string
 	BotsResidentEnabled    bool
 	BotsMobilePushNeedsYou bool
@@ -211,6 +213,8 @@ type App struct {
 	cancelTurnPreview     context.CancelFunc
 	mdPreviewOverride     map[string]bool
 	review                reviewPanelState
+	relay                 *relayForm
+	relayOpen             *ui.Signal[bool]
 	handoff               *handoffForm
 	handoffOpen           *ui.Signal[bool]
 	LightboxImagePath     string
@@ -595,8 +599,14 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					outcome:          agent.TurnOutcome(sm.Outcome),
 					IsUser:           sm.IsUser,
 					Text:             sm.Text,
+					CreatedAt:        sm.CreatedAt,
 					WorkDuration:     sm.WorkDuration,
 					backgroundRun:    sm.BackgroundRun,
+					usageCounter:     sm.UsageCounter,
+					usageBase:        sm.UsageBase,
+					usageDay:         sm.UsageDay,
+					usageModel:       sm.UsageModel,
+					usageInherited:   sm.UsageInherited,
 					Usage:            (*MessageUsage)(sm.Usage),
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
 					CI:               slices.Clone(sm.CI),
@@ -736,6 +746,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				SessionID:    st.SessionID,
 				goal:         (*agent.Goal)(st.Goal),
 				Unread:       st.Unread,
+				TaskDone:     st.TaskDone,
 				Mode:         mode,
 				Status:       StatusReady,
 				ReviewNotes:  st.ReviewNotes,
@@ -759,6 +770,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 			}
 			if len(restoredMsgs) > 0 {
+				th.earlierUsage = st.Messages[0].EarlierUsage
 				if config.HasThreadMessagesFile(path, thID) {
 					th.savedMsgFP = threadMessagesFingerprint(th)
 					th.savedMsgQuickSig = threadMessagesQuickSig(th)
@@ -891,9 +903,15 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			Outcome:          string(m.outcome),
 			IsUser:           m.IsUser,
 			Text:             m.Text,
+			CreatedAt:        m.CreatedAt,
 			WorkDuration:     m.WorkDuration,
 			BackgroundRun:    m.backgroundRun,
 			Questions:        m.savedQuestions(),
+			UsageCounter:     m.usageCounter,
+			UsageBase:        m.usageBase,
+			UsageDay:         m.usageDay,
+			UsageModel:       m.usageModel,
+			UsageInherited:   m.usageInherited,
 			Usage:            (*config.SavedUsage)(m.Usage),
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			CI:               slices.Clone(m.CI),
@@ -956,6 +974,21 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			}
 		}
 		savedMsgs = append(savedMsgs, sm)
+	}
+	// Store the summary with the same atomic write as the messages it excludes.
+	earlier, previous := th.usageTotals(th.Messages[:start])
+	savedMsgs[0].EarlierUsage = earlier
+	// Legacy Codex turns lack a per-turn baseline. Carry it across the cut once.
+	if previous > 0 && th.Provider == ProviderCodex {
+		for i, m := range savedMsgs {
+			if m.Usage == nil || m.IsUser {
+				continue
+			}
+			if m.UsageDay == "" && (m.Usage.ContextWindow > 0 || m.Usage.ContextUsed > 0) {
+				savedMsgs[i].UsageBase = previous
+			}
+			break
+		}
 	}
 	return savedMsgs
 }
@@ -1030,6 +1063,11 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 			h = fnvMixStr(h, m.backgroundRun.ID)
 		}
 		if m.Usage != nil {
+			h = fnvMixStr(h, m.usageCounter)
+			h = fnvMix64(h, uint64(m.usageBase))
+			h = fnvMixStr(h, m.usageDay)
+			h = fnvMixStr(h, m.usageModel)
+			h = fnvMix64(h, math.Float64bits(m.Usage.CostUSD))
 			h = fnvMix64(h, uint64(m.Usage.TotalTokens))
 			h = fnvMix64(h, uint64(m.Usage.OutputTokens))
 		}
@@ -1143,6 +1181,13 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep(m.backgroundRun.ID)
 		}
 		if m.Usage != nil {
+			writeSep(m.usageCounter)
+			writeSep(strconv.Itoa(m.usageBase))
+			writeSep(m.usageDay)
+			writeSep(m.usageModel)
+			if m.usageInherited {
+				writeSep("inherited")
+			}
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
 				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
 		}
@@ -1306,6 +1351,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			Goal:         (*config.SavedGoal)(th.goal),
 			Queue:        saveQueue(th.Queue),
 			Unread:       th.Unread,
+			TaskDone:     th.TaskDone,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
 			ReviewNotes:  slices.Clone(th.ReviewNotes),
@@ -1750,6 +1796,9 @@ func (a *App) hasBlockingOverlayOpen() bool {
 		return true
 	}
 	if a.quotaPopoverOpen != nil && a.quotaPopoverOpen.Peek() {
+		return true
+	}
+	if a.relayOpen != nil && a.relayOpen.Peek() {
 		return true
 	}
 	if a.handoffOpen != nil && a.handoffOpen.Peek() {
@@ -2822,7 +2871,8 @@ func formatPromptDisplay(text string, refs []string) string {
 		return displayText
 	}
 	if displayText != "" {
-		return strings.Join(tags, " ") + " " + displayText
+		q, body := splitQuote(displayText)
+		return q.prompt(strings.Join(tags, " ") + " " + body)
 	}
 	return strings.Join(tags, " ")
 }
@@ -2832,11 +2882,11 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 		if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 			// A slow filesystem or a native picker may outlive the submitted draft.
 			text, refs, atts := tab.ComposerInput, slices.Clone(tab.QuotedRefs), slices.Clone(tab.Attachments)
-			edit, change := tab.edit, tab.pendingSwitch
+			edit, change, quote := tab.edit, tab.pendingSwitch, tab.quote.signal().Peek()
 			a.checkHistoryDir(th, func() {
 				current, _, mounted := a.findPaneAndTab(pane.ID, tab.ID)
 				if current != pane || mounted != tab || tab.ThreadID != th.ID || pane.currentTab() != tab ||
-					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change ||
+					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change || tab.quote.signal().Peek() != quote ||
 					!slices.Equal(refs, tab.QuotedRefs) || !slices.EqualFunc(atts, tab.Attachments, func(x, y Attachment) bool { return x.ID == y.ID && x.Path == y.Path }) {
 					return
 				}
@@ -2869,6 +2919,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 		tab.pendingSwitch = nil
 		tab.ComposerInput, tab.QuotedRefs, tab.Attachments = "", nil, nil
 		a.switchAgent(t, h)
+		text = tab.quote.take(text)
 		a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts, handoff: h})
 		a.Sync()
 		return
@@ -2878,7 +2929,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
 	if goalCommand {
-		if len(atts) > 0 || len(refs) > 0 {
+		if len(atts) > 0 || len(refs) > 0 || tab.quote.signal().Peek().id != "" {
 			a.toast(a.t("goal.textOnly"))
 			return
 		}
@@ -2890,9 +2941,10 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	a.setThreadUnread(t, false)
 	if tab.edit != nil {
-		a.sendMessageEdit(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+		a.sendMessageEdit(tab, t, QueuedMessage{Text: tab.quote.signal().Peek().prompt(text), QuotedRefs: refs, Attachments: atts})
 		return
 	}
+	text = tab.quote.take(text)
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -2903,13 +2955,13 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	a.sendOrQueuePrompt(tab, t, text, refs, atts)
 }
 
-func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) bool {
 	if busy, _ := threadActiveRun(t); busy {
 		if t.monitoringTasks() && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
-			return
+			return true
 		}
 		if t.goalActionPending(t.goalControlKey(text)) {
-			return
+			return false
 		}
 		a.enqueueMessage(t, QueuedMessage{
 			ID:          a.nextID("qm"),
@@ -2918,9 +2970,9 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 			Attachments: atts,
 		})
 		a.toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
-		return
+		return true
 	}
-	a.dispatchPromptToThread(tab, t, text, refs, atts)
+	return a.dispatchPromptToThread(tab, t, text, refs, atts)
 }
 
 func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
@@ -2955,6 +3007,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.setThreadUnread(t, false)
+	text = tab.quote.take(text)
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -3034,7 +3087,9 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
-	tab.ComposerInput = qm.Text
+	q, body := splitQuote(qm.Text)
+	tab.quote.signal().Set(q)
+	tab.ComposerInput = body
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)
 	a.Sync()
@@ -3073,6 +3128,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 		userMessage := &Message{
 			ID:          id,
 			IsUser:      true,
+			CreatedAt:   time.Now(),
 			Text:        displayText,
 			Attachments: atts,
 		}
@@ -3083,7 +3139,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 			if liveMsg != nil {
 				liveMsg.finishStream()
 			}
-			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true}
+			nextReply := &Message{ID: a.nextID("msg-a"), CreatedAt: time.Now(), ThinkingLive: true}
 			t.Messages = append(t.Messages, userMessage, nextReply)
 			t.runningMessage = nextReply
 			t.Status = StatusRunning
@@ -3176,23 +3232,23 @@ func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 	t.TerminalLogs = append(t.TerminalLogs, "↯ interrupted by steered prompt")
 }
 
-func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
-	a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) bool {
+	return a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
 }
 
-func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
+func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) bool {
 	c := a.uiCtx
 	if t == nil {
-		return
+		return false
 	}
 	if a.isRemovingWorktree(t) {
 		a.toast(a.t("confirm.worktreeBusy"))
-		return
+		return false
 	}
 	text := strings.TrimSpace(msg.Text)
 	atts := cloneAttachments(msg.Attachments)
 	if text == "" && len(atts) == 0 {
-		return
+		return false
 	}
 
 	if msg.PermissionMode != "" {
@@ -3219,6 +3275,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	user := &Message{
 		ID:          msg.ID,
 		IsUser:      true,
+		CreatedAt:   time.Now(),
 		Text:        displayText,
 		Attachments: atts,
 	}
@@ -3247,13 +3304,14 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		reply := &Message{
 			handoff:      msg.handoff,
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: true,
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
-		return
+		return true
 	}
 
 	t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("$ %s %q", t.Provider, text))
@@ -3269,7 +3327,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	}
 
 	t.Messages = append(t.Messages, &Message{
-		ID: a.nextID("msg-a"),
+		ID: a.nextID("msg-a"), CreatedAt: time.Now(),
 		Reasoning: &ReasoningBlock{
 			ID:       a.nextID("rs"),
 			Duration: "2s",
@@ -3291,6 +3349,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	})
 	t.Status = StatusReady
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
+	return true
 }
 
 type existingWorktreeOption struct {
@@ -3461,6 +3520,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		a.rememberModeSelection(model.Provider, mode, !isDemo)
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: !isDemo && a.Runner != nil,
 		}
 		th := &Thread{
@@ -3477,7 +3537,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:     "0m 00s",
 			IsDemo:      isDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3509,14 +3569,16 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	if repo.NonGit {
-		// Non-Git and multi-repo parent folders always launch directly in the folder.
+	if !repo.supportsWorktrees() {
+		// Plain non-Git folders always launch directly in the folder.
 		effectiveMode = NewSessionMainRepo
 	}
-	bases := a.repoBranches(repo)
 	base := ""
-	if len(bases) > 0 {
-		base = bases[tab.NewBranchIdx%len(bases)]
+	if !repo.NonGit {
+		bases := a.repoBranches(repo)
+		if len(bases) > 0 {
+			base = bases[tab.NewBranchIdx%len(bases)]
+		}
 	}
 	slug := a.branchSlugForPrompt(titleSrc)
 	branch := "task/" + slug
@@ -3539,6 +3601,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: !repo.IsDemo && a.Runner != nil,
 		}
 		th := &Thread{
@@ -3559,7 +3622,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       repo.IsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3620,6 +3683,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: !tab.TargetIsDemo && a.Runner != nil,
 		}
 		th := &Thread{
@@ -3640,7 +3704,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       tab.TargetIsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3667,13 +3731,16 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 
-	a.rememberRepoBranch(repo, base)
+	if !repo.NonGit {
+		a.rememberRepoBranch(repo, base)
+	}
 
 	// Case 3: New isolated Git worktree.
 	if !repo.IsDemo && a.Runner != nil {
 		wt := a.computeWorktreePath(repo, slug)
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: true,
 		}
 		th := &Thread{
@@ -3694,7 +3761,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       false,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3732,9 +3799,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
 		},
 		Messages: []*Message{
-			{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+			{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 			{
 				ID:           a.nextID("msg-a"),
+				CreatedAt:    time.Now(),
 				ThinkingLive: true,
 				Text: a.tf("reply.startedWorktree", map[string]any{
 					"repo":   repo.Name,
@@ -3856,13 +3924,41 @@ func (a *App) openCommitModal(t *Thread) {
 		msg = "chore: update " + t.shortBranch()
 	}
 	a.CommitModal = CommitModalState{
-		Open:      true,
-		ThreadID:  t.ID,
-		Branch:    t.Branch,
-		FileCount: len(t.Files),
-		Message:   msg,
-		Push:      true,
+		Open:     true,
+		ThreadID: t.ID,
+		Branch:   t.Branch,
+		request:  a.CommitModal.request + 1,
+		Message:  msg,
+		Push:     true,
+		loading:  !t.IsDemo,
 	}
+	m := &a.CommitModal
+	if t.IsDemo {
+		for _, f := range t.Files {
+			m.files = append(m.files, git.CommitFile{Path: f.Path, Status: f.ChangeKind})
+		}
+		m.selectAll()
+		return
+	}
+	request, wt := m.request, t.WorktreePath
+	go func() {
+		files, err := git.CommitFiles(a.lifecycleContext(), wt)
+		a.postOnUI(func() {
+			if !m.Open || m.request != request {
+				return
+			}
+			m.loading = false
+			m.jj = errors.Is(err, git.ErrJJWorkspace)
+			if err != nil && !m.jj {
+				m.Open = false
+				a.toast(a.tf("toast.gitError", map[string]any{"err": err.Error()}))
+			} else {
+				m.files = files
+				m.selectAll()
+			}
+			a.markOverlays()
+		})
+	}()
 }
 
 func repoBranchMemoryKey(r Repo) string {
@@ -3967,9 +4063,9 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 
 	base := ""
 	targetMode := 0
-	if repo.NonGit {
+	if !repo.supportsWorktrees() {
 		targetMode = 1
-	} else {
+	} else if !repo.NonGit {
 		base = a.preferredBaseBranch(repo)
 	}
 	prov := a.preferredAgent(a.selectableAgents()).Provider
@@ -4014,7 +4110,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		effort = a.defaultEffortFor(prov)
 	}
 	targetMode := a.NewWorktree.TargetMode
-	if repo.NonGit {
+	if !repo.supportsWorktrees() {
 		targetMode = 1
 	}
 	a.NewWorktree.Open = false
@@ -4092,7 +4188,9 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		branch = "feat/" + slug
 	}
 
-	a.rememberRepoBranch(repo, baseBranch)
+	if !repo.NonGit {
+		a.rememberRepoBranch(repo, baseBranch)
+	}
 
 	wt := repo.Path + "/.worktrees/" + slug
 	if !repo.IsDemo {

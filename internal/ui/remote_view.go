@@ -213,6 +213,7 @@ func (r *remoteWorkspace) renderRemoteMessage(p components.Palette, keyPrefix st
 						ui.Text(m.Text).Style(s.MaxWidth(s.Percent(92)), s.Background(p.SurfaceMuted), s.Radius(16), s.Padding(11, 15), s.TextColor(p.Text), s.FontSize(13))
 					}
 					r.renderRemoteFileCards(p, msgKey, threadID, m)
+					a.relayButton(p, msgKey, tab, m.Text)
 				})
 				return
 			}
@@ -309,6 +310,10 @@ func (r *remoteWorkspace) renderRemoteMessage(p components.Palette, keyPrefix st
 			// Assistant markdown body (resolves file links through the host's scoped download API).
 			if m.Text != "" {
 				markdown.View(m.Text, r.messageMarkdownOptions(threadID, m)).Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
+			}
+
+			if !m.IsStreaming {
+				a.relayButton(p, msgKey, tab, m.Text)
 			}
 
 			// Inline images returned by the agent.
@@ -822,8 +827,10 @@ func (r *remoteWorkspace) newChat(p components.Palette, keyPrefix string) {
 				ui.Select(r.repo, names).Key(keyPrefix + "-repo").Disabled(len(names) == 0).Style(s.Width(s.Fill))
 
 				if activeRepo != nil && curMode == NewSessionWorktree {
-					if activeRepo.NonGit {
+					if !activeRepo.SupportsWorktrees() {
 						ui.Text(a.t("hosts.unsupported")).Style(s.TextColor(p.TextMuted), s.FontSize(12))
+					} else if activeRepo.IsMultiRepo() {
+						ui.Text(a.tf("newWorktree.multiRepoWorktreeHint", map[string]any{"count": len(activeRepo.SubRepos)})).Style(s.TextColor(p.TextMuted), s.FontSize(12))
 					} else {
 						hint := a.t("picker.selectBranch")
 						if activeRepo.BaseBranch != "" {
@@ -981,7 +988,7 @@ func (r *remoteWorkspace) repoDialog(p components.Palette, open *ui.Signal[bool]
 func (r *remoteWorkspace) startInRepo(repo core.Repo) {
 	r.repo.Set(repoLabel(repo))
 	r.loadWorktrees(repo.ID)
-	if repo.NonGit {
+	if !repo.SupportsWorktrees() {
 		r.mode.Set(int(NewSessionMainRepo))
 	} else {
 		r.mode.Set(int(NewSessionWorktree))

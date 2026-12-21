@@ -91,6 +91,8 @@ type botsUIState struct {
 
 	// Retained draft signals so inputs never lose focus across rebuilds.
 	composerDraft     *ui.Signal[string]
+	composerDraftKey  string
+	composerDrafts    map[string]string
 	mentionSel        *ui.Signal[int]
 	mentionDismissed  bool
 	mentionForceOpen  bool
@@ -116,11 +118,14 @@ type botsUIState struct {
 	scrollStates   map[string]*ui.ScrollState
 	forceScroll    map[string]bool
 	transcriptHold func()
+	quote          quoteComposer
+	quoteChat      string
 
 	// P0/P1 UI state: collapsible worklog, per-chat unread dots, composer attachments.
 	expandedWorklog     map[string]bool
 	unreadChats         map[string]int
 	composerAttachments []Attachment
+	composerAttachMap   map[string][]Attachment
 	tidyBusy            bool
 	distillDismissed    map[string]time.Time
 
@@ -338,6 +343,7 @@ func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 		return
 	}
 	mgr.SetExecutor(a.newDesktopBotExecutor())
+	mgr.SetMemoryExecutor(a.newDesktopMemoryExecutor())
 	mgr.SetGoalExecutor(bots.NewGoalExecutor(a.Runner))
 	if mgr.ControlURL() == "" {
 		_, _ = mgr.StartControlServer()
@@ -438,6 +444,134 @@ func (a *App) ensureBotsManager() *bots.Manager {
 	return st.mgr
 }
 
+func (st *botsUIState) currentComposerKey() string {
+	if st == nil {
+		return ""
+	}
+	switch st.viewKind {
+	case botViewGroup:
+		if st.activeGrpID != "" {
+			return "grp:" + st.activeGrpID
+		}
+	case botViewWorker:
+		if st.activeBotID != "" && st.activeWkID != "" {
+			return "wk:" + st.activeBotID + ":" + st.activeWkID
+		}
+	default:
+		if st.activeBotID != "" && st.activeChat != "" {
+			return "chat:" + st.activeBotID + ":" + st.activeChat
+		}
+	}
+	return ""
+}
+
+// captureComposerDraftKey anchors composerDraftKey to the active conversation
+// before a view transition so drafts typed prior to the first explicit switch
+// are still persisted under the originating conversation.
+func (st *botsUIState) captureComposerDraftKey() {
+	if st == nil || st.composerDraftKey != "" {
+		return
+	}
+	st.composerDraftKey = st.currentComposerKey()
+}
+
+// syncComposerDraft saves the current unsent draft and attachments under the
+// previous conversation key and restores those saved for targetKey.
+func (st *botsUIState) syncComposerDraft(targetKey string) {
+	if st == nil || st.composerDraft == nil {
+		return
+	}
+	if st.composerDraftKey == targetKey {
+		return
+	}
+	if st.composerDraftKey != "" {
+		if st.composerDrafts == nil {
+			st.composerDrafts = make(map[string]string)
+		}
+		if txt := st.composerDraft.Peek(); txt != "" {
+			st.composerDrafts[st.composerDraftKey] = txt
+		} else {
+			delete(st.composerDrafts, st.composerDraftKey)
+		}
+		if st.composerAttachMap == nil {
+			st.composerAttachMap = make(map[string][]Attachment)
+		}
+		if len(st.composerAttachments) > 0 {
+			st.composerAttachMap[st.composerDraftKey] = cloneAttachments(st.composerAttachments)
+		} else {
+			delete(st.composerAttachMap, st.composerDraftKey)
+		}
+	}
+	st.composerDraftKey = targetKey
+	if targetKey != "" {
+		st.composerDraft.Set(st.composerDrafts[targetKey])
+		st.composerAttachments = cloneAttachments(st.composerAttachMap[targetKey])
+	} else {
+		st.composerDraft.Set("")
+		st.composerAttachments = nil
+	}
+	st.mentionDismissed = false
+	st.mentionForceOpen = false
+	st.mentionLastInput = st.composerDraft.Peek()
+	if st.mentionSel != nil {
+		st.mentionSel.Set(0)
+	}
+}
+
+func (st *botsUIState) clearComposerDraft(targetKey string) {
+	if st == nil {
+		return
+	}
+	if targetKey != "" {
+		delete(st.composerDrafts, targetKey)
+		delete(st.composerAttachMap, targetKey)
+	}
+	if targetKey == "" || st.composerDraftKey == targetKey || st.currentComposerKey() == targetKey {
+		if st.composerDraft != nil {
+			st.composerDraft.Set("")
+		}
+		st.composerAttachments = nil
+	}
+}
+
+func (st *botsUIState) deleteComposerDraft(key string) {
+	if st == nil || key == "" {
+		return
+	}
+	delete(st.composerDrafts, key)
+	delete(st.composerAttachMap, key)
+	if st.composerDraftKey == key {
+		st.composerDraftKey = ""
+		if st.composerDraft != nil {
+			st.composerDraft.Set("")
+		}
+		st.composerAttachments = nil
+	}
+}
+
+func (st *botsUIState) deleteComposerDraftsByPrefix(prefix string) {
+	if st == nil || prefix == "" {
+		return
+	}
+	for k := range st.composerDrafts {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.composerDrafts, k)
+		}
+	}
+	for k := range st.composerAttachMap {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.composerAttachMap, k)
+		}
+	}
+	if strings.HasPrefix(st.composerDraftKey, prefix) {
+		st.composerDraftKey = ""
+		if st.composerDraft != nil {
+			st.composerDraft.Set("")
+		}
+		st.composerAttachments = nil
+	}
+}
+
 func (a *App) syncActiveBotSelection() {
 	st := a.ensureBotsState()
 	if st.mgr == nil {
@@ -458,6 +592,9 @@ func (a *App) syncActiveBotSelection() {
 		if len(cur.Chats) > 0 {
 			st.activeChat = cur.Chats[0].ID
 		}
+	}
+	if st.composerDraftKey == "" {
+		st.composerDraftKey = st.currentComposerKey()
 	}
 	if st.soulDraftBot != cur.ID {
 		st.soulDraftBot = cur.ID
@@ -529,6 +666,7 @@ func (a *App) botsDotTone() string {
 
 func (a *App) openBotChat(botID, chatID string) {
 	st := a.ensureBotsState()
+	st.captureComposerDraftKey()
 	st.viewKind = botViewChat
 	st.activeBotID = botID
 	st.activeChat = chatID
@@ -544,6 +682,7 @@ func (a *App) openBotChat(botID, chatID string) {
 			st.heartbeatDraft.Set(b.Heartbeat)
 		}
 	}
+	st.syncComposerDraft(st.currentComposerKey())
 	if st.unreadChats != nil && st.activeChat != "" {
 		delete(st.unreadChats, botID+":"+st.activeChat)
 	}
@@ -557,10 +696,12 @@ func (a *App) openBotChat(botID, chatID string) {
 
 func (a *App) openBotWorker(botID, workerID string) {
 	st := a.ensureBotsState()
+	st.captureComposerDraftKey()
 	st.viewKind = botViewWorker
 	st.activeBotID = botID
 	st.activeWkID = workerID
 	st.newMenuOpen = false
+	st.syncComposerDraft(st.currentComposerKey())
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
@@ -570,9 +711,11 @@ func (a *App) openBotWorker(botID, workerID string) {
 
 func (a *App) openBotGroup(groupID string) {
 	st := a.ensureBotsState()
+	st.captureComposerDraftKey()
 	st.viewKind = botViewGroup
 	st.activeGrpID = groupID
 	st.newMenuOpen = false
+	st.syncComposerDraft(st.currentComposerKey())
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
@@ -680,6 +823,7 @@ func (a *App) deleteBotChat(botID, chatID string) {
 	if st.unreadChats != nil {
 		delete(st.unreadChats, botID+":"+chatID)
 	}
+	st.deleteComposerDraft("chat:" + botID + ":" + chatID)
 	if st.activeBotID == botID && st.activeChat == chatID {
 		a.openBotChat(botID, homeID)
 	} else {
@@ -745,6 +889,8 @@ func (a *App) confirmDeleteBotOrGroup() {
 			a.showToast(err.Error())
 			return
 		}
+		st.deleteComposerDraftsByPrefix("chat:" + id + ":")
+		st.deleteComposerDraftsByPrefix("wk:" + id + ":")
 		if st.activeBotID == id {
 			st.activeBotID = ""
 			st.activeChat = ""
@@ -766,6 +912,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 				st.viewKind = botViewGroup
 				st.activeGrpID = grps[0].ID
 			}
+			st.syncComposerDraft(st.currentComposerKey())
 		}
 		a.markSidebar()
 		a.markBots()
@@ -777,6 +924,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 			a.showToast(err.Error())
 			return
 		}
+		st.deleteComposerDraft("grp:" + id)
 		if st.viewKind == botViewGroup && st.activeGrpID == id {
 			st.activeGrpID = ""
 			if rest := mgr.Bots(); len(rest) > 0 {
@@ -789,6 +937,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 			} else if grps := mgr.Groups(); len(grps) > 0 {
 				st.activeGrpID = grps[0].ID
 			}
+			st.syncComposerDraft(st.currentComposerKey())
 		}
 		a.markSidebar()
 		a.markBots()
@@ -1503,8 +1652,25 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 		list.FollowEnd().Key("bots-scroll-" + scrollKey).TrackScroll(scrollSt)
 		hold := list.HoldPlace
 		st.transcriptHold = hold
+		if st.quoteChat != scrollKey {
+			st.quoteChat = scrollKey
+			st.quote = quoteComposer{}
+		}
+		st.quote.scroll = scrollSt
+		st.quote.jump = func(q messageQuote) bool {
+			if q.file {
+				return false
+			}
+			i := slices.Index(idsMemo.Peek(), q.id)
+			if i < 0 {
+				return false
+			}
+			list.ScrollTo(i, s.Start)
+			return true
+		}
 		ui.OnCleanup(func() {
 			st.transcriptHold = nil
+			st.quote.jump = nil
 		})
 		if ui.Untrack(func() bool { return scrollSt.Y() < scrollSt.MaxY() }) {
 			list.HoldPlace()
@@ -1816,7 +1982,9 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							})
 						}
 					})
+					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
+					st.quote.area = area
 					area.
 						Placeholder(func() string {
 							a.sig.botsRev.Get()
@@ -1913,7 +2081,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 									OnClick(func() {
 										cur := strings.TrimSpace(st.composerDraft.Peek())
 										if cur != "" {
-											st.composerDraft.Set("")
+											st.clearComposerDraft("chat:" + curBot.ID + ":" + chatID)
 											a.dispatchBotWorker(curBot, chatID, cur)
 										} else {
 											st.composerDraft.Set("/worker " + a.t("bots.quickWorkerPrompt"))
@@ -1952,7 +2120,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
-func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
+func (a *App) renderBotMarkdown(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir, text string) {
 	if workdir == "" && b != nil {
 		workdir = a.bots.mgr.Store().BotDir(b.Slug)
 	}
@@ -1960,7 +2128,12 @@ func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
 	source := &Thread{WorktreePath: workdir}
 	defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
 	opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, source)
-	markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+	doc := markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+	sender := m.BotID
+	if b != nil {
+		sender = b.Name
+	}
+	a.botQuoteSelection(pal, doc, m, sender)
 }
 
 func (a *App) botMessageText(m bots.BotMessage) string {
@@ -2107,11 +2280,11 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				}
 				a.markBots()
 			}, func(prose, workdir string) {
-				curBot, _, _, ok := lookup()
+				curBot, m, _, ok := lookup()
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotMarkdown(curBot, workdir, prose)
+				a.renderBotMarkdown(pal, curBot, m, workdir, prose)
 			})
 
 			ui.DynamicOn(func() botAssistantBodySnapshot {
@@ -2135,9 +2308,9 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string) {
 	if strings.TrimSpace(tailText) != "" {
 		if m.Failed {
-			ui.Text(tailText).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+			a.botQuoteSelection(pal, selectableMessage(tailText, pal.Danger), m, b.Name)
 		} else {
-			a.renderBotMarkdown(b, workdir, tailText)
+			a.renderBotMarkdown(pal, b, m, workdir, tailText)
 		}
 	}
 	a.renderBotQuestions(pal, m.ID)
@@ -2186,28 +2359,50 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 }
 
 func (a *App) renderBotContextResetDivider(pal components.Palette, keyPrefix string, m bots.BotMessage) {
-	ui.Row().Key(keyPrefix+"ctx-reset-"+m.ID).Style(
-		s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(6, 0),
+	label := a.t("bots.contextResetDivider")
+	switch m.TriggerKind {
+	case bots.TriggerIdleReset:
+		label = a.t("bots.contextResetIdle")
+	case bots.TriggerDailyReset:
+		label = a.t("bots.contextResetDaily")
+	}
+	handover := strings.TrimSpace(m.Text)
+	ui.Column().Key(keyPrefix+"ctx-reset-"+m.ID).Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(6, 0),
 	).Children(func() {
-		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
-		ui.Row().Style(
-			s.Align(s.Center), s.Gap(5), s.Padding(3, 10),
-			s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
-			s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true),
-		).Children(func() {
-			ui.Icon(icons.refresh).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
-			ui.Text(a.t("bots.contextResetDivider")).Style(
-				s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true),
-			)
-			if !m.CreatedAt.IsZero() {
-				ui.Text("·").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
-				ui.Text(m.CreatedAt.Local().Format("15:04")).Style(
-					s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.FontFeatures(components.TabularNums),
-					s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true),
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
+			ui.Row().Style(
+				s.Align(s.Center), s.Gap(5), s.Padding(3, 10),
+				s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
+				s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true),
+			).Children(func() {
+				ui.Icon(icons.refresh).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				ui.Text(label).Style(
+					s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true),
 				)
-			}
+				if !m.CreatedAt.IsZero() {
+					ui.Text("·").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					ui.Text(m.CreatedAt.Local().Format("15:04")).Style(
+						s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.FontFeatures(components.TabularNums),
+						s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true),
+					)
+				}
+			})
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
 		})
-		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
+		if handover != "" {
+			components.Inset(pal).Style(s.Width(s.Fill), s.Padding(8, 12)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(a.t("bots.contextHandoverLabel")).Style(
+						s.FontSize(10.5), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted),
+					)
+					ui.Text(handover).Selectable().Style(
+						s.FontSize(11.5), s.TextColor(pal.TextSecondary), s.LineHeight(1.45),
+					)
+				})
+			})
+		}
 	})
 }
 func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
@@ -2262,11 +2457,19 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				})
 			}
 			if strings.TrimSpace(m.Text) != "" {
-				ui.Box().Style(
-					s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
+				ui.Column().Style(
+					s.Gap(8), s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
 					s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
 				).Children(func() {
-					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Text))
+					q, text := splitQuote(m.Text)
+					if q.id != "" {
+						a.renderQuote(pal, "bot-"+m.ID, &a.bots.quote, q, false)
+					}
+					sender := a.botSenderLabel(m.Sender)
+					if sender == "" {
+						sender = a.t("chat.you")
+					}
+					a.botQuoteSelection(pal, selectableMessage(text, pal.Text), m, sender)
 				})
 				a.renderBotMessageCopyAction(pal, "bot-user-"+m.ID, m.Text, true)
 			}
@@ -2286,7 +2489,7 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				}
 				a.markBots()
 			}, func(prose string) {
-				a.renderBotMarkdown(b, workdir, prose)
+				a.renderBotMarkdown(pal, b, m, workdir, prose)
 			})
 			a.renderBotAssistantTail(pal, b, m, bodyText, tailText, workdir)
 		})
@@ -2954,7 +3157,9 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			})
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
+					st.quote.area = area
 					area.
 						Placeholder(func() string {
 							a.sig.botsRev.Get()
@@ -3143,9 +3348,9 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					} else if strings.TrimSpace(m.Text) != "" {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27), s.Gap(6)).Children(func() {
 							if m.Failed {
-								ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+								a.botQuoteSelection(pal, selectableMessage(m.Text, pal.Danger), m, speakerName)
 							} else {
-								a.renderBotMarkdown(mb, "", m.Text)
+								a.renderBotMarkdown(pal, mb, m, "", m.Text)
 							}
 							if !m.Streaming {
 								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, false)
@@ -3200,7 +3405,9 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
+					st.quote.area = area
 					area.
 						Placeholder(func() string {
 							a.sig.botsRev.Get()
@@ -3606,8 +3813,8 @@ func (a *App) sendBotChatPrompt(botID, chatID string) {
 	if txt == "" && len(atts) == 0 {
 		return
 	}
-	st.composerDraft.Set("")
-	st.composerAttachments = nil
+	txt = st.quote.take(txt)
+	st.clearComposerDraft("chat:" + botID + ":" + chatID)
 	b := mgr.BotByID(botID)
 	if b == nil {
 		return
@@ -3752,7 +3959,8 @@ func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 	if txt == "" {
 		return
 	}
-	st.composerDraft.Set("")
+	txt = st.quote.take(txt)
+	st.clearComposerDraft("wk:" + botID + ":" + workerID)
 	b := mgr.BotByID(botID)
 	if b == nil {
 		return
@@ -3776,7 +3984,8 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 	if txt == "" {
 		return
 	}
-	st.composerDraft.Set("")
+	txt = st.quote.take(txt)
+	st.clearComposerDraft("grp:" + groupID)
 	if g := mgr.GroupByID(groupID); a.isBotGroupActive(g) {
 		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{Text: txt})
 		return

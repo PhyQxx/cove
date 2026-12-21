@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -164,9 +165,22 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							}).RowStyle(style.Width(style.Fill)).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
 							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
 							pane.chatList = list
+							tab.quote.scroll = st
+							tab.quote.jump = func(q messageQuote) bool {
+								if q.file {
+									return a.jumpToFileQuote(t, q.id)
+								}
+								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == q.id })
+								if i < 0 {
+									return false
+								}
+								list.ScrollTo(i, style.Start)
+								return true
+							}
 							ui.OnCleanup(func() {
 								if pane.chatList == list {
 									pane.chatList = nil
+									tab.quote.jump = nil
 								}
 							})
 							// A remounted tab may be reading history, even at offset zero.
@@ -859,7 +873,8 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 						})
 				} else {
 					repo := a.repoByID(t.RepoID)
-					isNonGit := repo != nil && repo.NonGit
+					isPlainFolder := repo != nil && !repo.supportsWorktrees()
+					isMultiMain := repo != nil && repo.isMultiRepo() && t.isMainRepo()
 					branchKey := "branch-" + t.ID
 					branchCopied := a.isCopied(branchKey)
 					pillAttrs := []style.Attr{
@@ -880,7 +895,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					}
 					copyText := t.Branch
 					ariaLbl := "Copy branch " + t.Branch
-					if isNonGit || (t.isMainRepo() && strings.TrimSpace(t.Branch) == "") {
+					if isPlainFolder || isMultiMain || (t.isMainRepo() && strings.TrimSpace(t.Branch) == "") {
 						copyText = t.WorktreePath
 						ariaLbl = "Copy path " + t.WorktreePath
 					}
@@ -892,23 +907,23 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					}
 					branchPill.Children(func() {
 						ic := icons.branch
-						if t.isMainRepo() || isNonGit {
+						if t.isMainRepo() || isPlainFolder {
 							ic = icons.folder
 						}
 						fg := pal.TextMuted
 						lbl := t.Branch
-						if isNonGit {
-							if repo.isMultiRepo() {
-								lbl = repo.Name + " · " + a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
-							} else {
-								lbl = a.t("blank.folderPill")
-							}
+						if isMultiMain {
+							lbl = repo.Name + " · " + a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+						} else if isPlainFolder {
+							lbl = a.t("blank.folderPill")
 						} else if t.isMainRepo() {
 							if br := strings.TrimSpace(t.Branch); br != "" {
 								lbl = a.tf("blank.mainDirPill", map[string]any{"branch": br})
 							} else {
 								lbl = a.t("blank.mainDirOnlyPill")
 							}
+						} else if strings.TrimSpace(lbl) == "" {
+							lbl = filepath.Base(filepath.Clean(t.WorktreePath))
 						}
 						if branchCopied {
 							ic = icons.check
@@ -1289,7 +1304,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 			effectiveMode = NewSessionQuick
 		} else {
 			repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
-			if repo.NonGit {
+			if !repo.supportsWorktrees() {
 				if effectiveMode != NewSessionQuick {
 					effectiveMode = NewSessionMainRepo
 				}
@@ -1299,8 +1314,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					effectiveMode = NewSessionExistingWorktree
 					tab.NewSessionMode = NewSessionExistingWorktree
 				}
-				bases := a.repoBranches(repo)
-				base = bases[tab.NewBranchIdx%len(bases)]
+				if !repo.NonGit {
+					bases := a.repoBranches(repo)
+					base = bases[tab.NewBranchIdx%len(bases)]
+				}
 				if effectiveMode == NewSessionExistingWorktree {
 					a.syncExistingWorktreeTarget(tab, repo)
 				}
@@ -1342,6 +1359,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					heroIcon := icons.chatIcon
 					titleText := a.t("blank.title")
 					subtitleText := a.t("blank.subtitle")
+					if effectiveMode == NewSessionWorktree && repo.isMultiRepo() {
+						subtitleText = a.tf("blank.subtitleMultiRepoWorktree", map[string]any{"count": len(repo.SubRepos)})
+					}
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
 						heroIcon = icons.branch
@@ -1367,7 +1387,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 
 					ui.Column().Style(style.Width(style.Fill), style.MaxWidth(580), style.Gap(18), style.Padding(28, 0, 12, 0), style.Align(style.Center)).Children(func() {
 						renderNewChatHeading(pal, heroIcon, titleText, subtitleText)
-						if repo.NonGit {
+						if !repo.supportsWorktrees() {
 							segIdx := 0
 							if effectiveMode == NewSessionQuick {
 								segIdx = 1
@@ -1711,16 +1731,27 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
 										})
 								})
-								brWrap := ui.Box().Key("blank-br-" + tab.ID)
-								brWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
-										Key("blank-br-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
+								if repo.isMultiRepo() {
+									ui.Row().
+										Key("blank-multirepo-wt-badge-"+tab.ID).
+										Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
+										Children(func() {
+											ui.Icon(icons.branch).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+											ui.Text(a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})).
+												Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
 										})
-								})
+								} else {
+									brWrap := ui.Box().Key("blank-br-" + tab.ID)
+									brWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
+											Key("blank-br-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
+											})
+									})
+								}
 							}
 							if model.Provider == "" {
 								return
@@ -1971,6 +2002,23 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(pal.Border))
 		})
 	}
+	sender := func() string {
+		if m.IsUser {
+			return a.t("chat.you")
+		}
+		// The next handoff records who authored the preceding replies.
+		provider := t.Provider
+		for _, later := range slices.Backward(t.Messages) {
+			if later == m {
+				break
+			}
+			if later.HandoffFrom != "" {
+				provider = later.HandoffFrom
+			}
+		}
+		return providerDisplayName(provider)
+	}
+	bindQuote := func(doc ui.Element) { a.quoteSelection(pal, doc, &tab.quote, m.ID, sender, m.CreatedAt) }
 	if m.IsUser {
 		ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.End)).Children(func() {
 			ui.Column().
@@ -1989,15 +2037,19 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 							return collectThreadImages(t)
 						})
 					}
-					if strings.TrimSpace(m.Text) != "" {
+					q, text := splitQuote(m.Text)
+					if q.id != "" {
+						a.renderQuote(pal, pane.ID+"-"+tab.ID+"-"+m.ID, &tab.quote, q, false)
+					}
+					if strings.TrimSpace(text) != "" {
 						wt := ""
 						if t != nil {
 							wt = t.WorktreePath
 						}
-						if md, ok := formatUserMessageLinksAsMarkdown(m.Text, wt); ok {
-							markdown.View(md, a.markdownLinkOptions(&a.UserMDOpts, pane, t))
+						if md, ok := formatUserMessageLinksAsMarkdown(text, wt); ok {
+							bindQuote(markdown.View(md, a.markdownLinkOptions(&a.UserMDOpts, pane, t)).Element)
 						} else {
-							ui.Text(m.Text).Selectable().Style(style.FontSize(13), style.TextColor(pal.Text))
+							bindQuote(selectableMessage(text, pal.Text))
 						}
 					}
 				})
@@ -2079,8 +2131,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				if text := preceding.Get(); text != "" {
 					defer a.bindRenderThread(t)()
-					markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).
-						Style(style.FontWeight(components.WeightRegular))
+					bindQuote(markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
 				}
 			})
 			if g.Peek().card != nil {
@@ -2137,6 +2188,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		body := markdown.Stream(func() string {
 			return m.formatDisplayMarkdown(tail.Get(), t.WorktreePath, !doneSig.Get())
 		}, doneSig, opts)
+		bindQuote(body.Element)
 		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail.Get()) == "" })
 
 		inlineQuestion := ui.NewMemo(func() bool {
@@ -2166,7 +2218,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular))
+				bindQuote(markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
 			}
 			linkedImages := ui.NewMemoFunc(func() []string {
 				_ = textSig.Get()
@@ -2262,6 +2314,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						a.markCopied(copyKey)
 					})
 
+					a.relayButton(pal, pane.ID+"-"+tab.ID+"-"+m.ID, tab, displayText)
 					if canRetry {
 						retryBtn := ui.ButtonBase().Key("retry-msg-"+m.ID).
 							Style(
@@ -4340,6 +4393,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						})
 					})
 
+					a.renderQuoteDraft(pal, pane.ID+"-"+tab.ID, &tab.quote)
 					var area *ui.TextAreaElement
 					area = ui.TextAreaBase(a.goalEditorText(tab, t, composerSig)).
 						Placeholder(func() string {
@@ -4374,7 +4428,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							if a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
 							}
-							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
+							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && tab.quote.signal().Peek().id == "" {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
 							}
 							if k.Key != ui.KeyEnter {
@@ -4403,6 +4457,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							return true
 						})
+					tab.quote.area = area
 					ui.Watch(func() *messageEdit {
 						_ = a.sig.chatRev.Get()
 						return tab.edit
@@ -4414,7 +4469,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									return
 								}
 								area.Focus()
-								end := len([]rune(edit.target.Text))
+								end := len([]rune(tab.ComposerInput))
 								area.SetTextSelection(end, end)
 							})
 						}

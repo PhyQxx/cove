@@ -52,6 +52,14 @@ type SavedPlanStep struct {
 	Status string `json:"status"`
 }
 
+// UsageTotal keeps only the billing dimensions of turns outside the recent history.
+type UsageTotal struct {
+	Day     string  `json:"day,omitempty"`
+	Model   string  `json:"model,omitempty"`
+	Tokens  int     `json:"tokens,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+}
+
 type SavedUsage struct {
 	InputTokens    int     `json:"input_tokens,omitempty"`
 	OutputTokens   int     `json:"output_tokens,omitempty"`
@@ -104,6 +112,7 @@ type SavedCI struct {
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
+	CreatedAt         time.Time          `json:"created_at,omitzero"`
 	HandoffFrom       string             `json:"handoff_from,omitempty"`
 	HandoffTo         string             `json:"handoff_to,omitempty"`
 	AutoHandoff       bool               `json:"auto_handoff,omitempty"`
@@ -116,6 +125,12 @@ type SavedMessage struct {
 	Tools             []SavedToolItem    `json:"tools,omitempty"`
 	TimelineRecorded  bool               `json:"timeline_recorded,omitempty"`
 	Plan              []SavedPlanStep    `json:"plan,omitempty"`
+	EarlierUsage      []UsageTotal       `json:"earlier_usage,omitempty"`
+	UsageCounter      string             `json:"usage_counter,omitempty"`
+	UsageBase         int                `json:"usage_base,omitempty"`
+	UsageDay          string             `json:"usage_day,omitempty"`
+	UsageModel        string             `json:"usage_model,omitempty"`
+	UsageInherited    bool               `json:"usage_inherited,omitempty"`
 	Usage             *SavedUsage        `json:"usage,omitempty"`
 	Questions         json.RawMessage    `json:"questions,omitempty"`
 	Approvals         []SavedApproval    `json:"approvals,omitempty"`
@@ -143,6 +158,7 @@ type SavedGoal struct {
 type SavedThread struct {
 	Queue        []SavedPrompt     `json:"queue,omitempty"`
 	Goal         *SavedGoal        `json:"goal,omitempty"`
+	TaskDone     bool              `json:"task_done,omitempty"`
 	Unread       bool              `json:"unread,omitempty"`
 	ID           string            `json:"id"`
 	RepoID       string            `json:"repo_id,omitempty"`

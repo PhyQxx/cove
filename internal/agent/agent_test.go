@@ -1040,3 +1040,60 @@ echo '{"type":"item.completed","item":{"id":"mock","type":"agent_message","text"
 		t.Fatal(text)
 	}
 }
+
+func TestEphemeralNoToolsArgs(t *testing.T) {
+	claudeArgs := buildClaudeStreamArgs(RunRequest{Ephemeral: true, NoTools: true, Mode: ModeClaudePlan})
+	joinedClaude := strings.Join(claudeArgs, " ")
+	for _, want := range []string{"--no-session-persistence", "--strict-mcp-config", "--tools", `"disableAllHooks":true`} {
+		if !strings.Contains(joinedClaude, want) {
+			t.Errorf("claude args missing %q: %q", want, joinedClaude)
+		}
+	}
+	foundEmptyTools := false
+	for i := 0; i+1 < len(claudeArgs); i++ {
+		if claudeArgs[i] == "--tools" && claudeArgs[i+1] == "" {
+			foundEmptyTools = true
+			break
+		}
+	}
+	if !foundEmptyTools {
+		t.Fatalf("claude args expected empty --tools value, got %q", claudeArgs)
+	}
+
+	codexArgs := strings.Join(buildCodexArgs(RunRequest{
+		Ephemeral: true,
+		NoTools:   true,
+		Model:     "gpt-5.4-mini",
+		Prompt:    "synthetic distill prompt",
+	}), " ")
+	for _, want := range []string{
+		"exec --json",
+		"--ignore-user-config",
+		"--ephemeral",
+		"features.shell_tool=false",
+		"features.apps=false",
+		"features.plugins=false",
+		"features.multi_agent=false",
+		"-s read-only",
+	} {
+		if !strings.Contains(codexArgs, want) {
+			t.Errorf("codex args missing %q in %q", want, codexArgs)
+		}
+	}
+	if strings.Contains(codexArgs, "synthetic distill prompt") || !strings.HasSuffix(codexArgs, " -") {
+		t.Fatalf("codex ephemeral/no-tools should read prompt over stdin, got %q", codexArgs)
+	}
+}
+
+func TestFinalTextCollectorIgnoresPostTurnHookEvents(t *testing.T) {
+	var c FinalTextCollector
+	c.Apply(Event{Kind: EventToolStart, ToolID: "h-start", ToolKind: "status", ToolHookName: "SessionStart:startup"})
+	c.Apply(Event{Kind: EventToolEnd, ToolID: "h-start", ToolKind: "status", ToolHookName: "SessionStart:startup"})
+	c.Apply(Event{Kind: EventText, Text: `{"add": ["Use pnpm"], "forget_ids": ["mem-1"]}`})
+	// Post-turn Stop hooks arrive after the final assistant text and must never wipe it.
+	c.Apply(Event{Kind: EventToolStart, ToolID: "h-stop", ToolKind: "status", ToolHookName: "Stop"})
+	c.Apply(Event{Kind: EventToolEnd, ToolID: "h-stop", ToolKind: "status", ToolHookName: "Stop"})
+	if got := c.String(); got != `{"add": ["Use pnpm"], "forget_ids": ["mem-1"]}` {
+		t.Fatalf("FinalTextCollector wiped reply after Stop hook: got %q", got)
+	}
+}
