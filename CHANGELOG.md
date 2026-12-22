@@ -4,6 +4,15 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.54.0 (2026-12-22)
+
+Changes since `v0.53.0`.
+
+- fix(bots): reload updated MCP servers without restarting (#371)
+- fix(bots): allow customizing stdio MCP args and fix env forwarding (#373)
+- feat(ui): support file drag-and-drop in bot and remote composers (#372)
+- fix(ui): keep focus while typing in the add apps modal (#370)
+
 ## v0.53.0 (2026-12-22)
 
 Changes since `v0.52.0`.
