@@ -4,6 +4,13 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.55.0 (2026-12-22)
+
+Changes since `v0.54.0`.
+
+- fix(codex): query installed plugins for @ mentions (#375)
+- feat(ui): add opt-in input predictions for Codex and Claude Code (#374)
+
 ## v0.54.0 (2026-12-22)
 
 Changes since `v0.53.0`.
