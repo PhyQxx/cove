@@ -4,6 +4,18 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.53.0 (2026-12-22)
+
+Changes since `v0.52.0`.
+
+- feat(bots): edit and retry the last chat turn without losing drafts (#368)
+- ci: run UI tests in parallel and wait for remote queue completion (#366)
+- feat(chat): animate outgoing bubbles in desktop chats and bots (#369)
+- fix(ui): preserve local file links in chat and previews (#365)
+- test(ui): wait for the completed memory distillation label
+- test(ui): wait for bot goal and queue updates before asserting
+- fix(bots): sync external Markdown edits without replacing drafts
+
 ## v0.52.0 (2026-12-22)
 
 Changes since `v0.51.0`.
