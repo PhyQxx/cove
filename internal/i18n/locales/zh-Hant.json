@@ -662,6 +662,8 @@
   "model.searchAgents": "搜尋 Agent",
   "model.noAgentsFound": "找不到相符的 Agent",
   "model.handoffTitle": "在目前工作區開啟空白對話",
+  "model.zcode.codingPlan": "Coding Plan",
+  "model.zcode.apiKey": "API Key",
   "model.default": "預設（跟隨 CLI）",
   "reply.approvedDone": "指令執行完成，所有測試均已通過，可隨時提交變更。",
   "reply.updatedFile": "已依要求更新 `{file}`，目前 Worktree 內相關測試已通過。",

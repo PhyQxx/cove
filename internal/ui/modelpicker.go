@@ -205,6 +205,10 @@ func (a *App) localizedEffortLabel(level, fallback string) string {
 	}
 }
 
+func (a *App) modelChoiceLabel(ch agent.ModelChoice) (label, source string) {
+	return ch.DisplayLabel(a.t)
+}
+
 func (a *App) modelDisplayLabel(p Provider, modelID, effort string) (baseLabel, effortLabel string) {
 	return a.modelDisplayLabelFromChoices(a.modelsForProvider(p), modelID, effort)
 }
@@ -215,10 +219,11 @@ func (a *App) modelDisplayLabelFromChoices(choices []agent.ModelChoice, modelID,
 	}
 	for _, m := range choices {
 		if matched, activeLvl := m.MatchesModel(modelID, effort); matched {
+			label, _ := a.modelChoiceLabel(m)
 			if activeLvl != "" {
-				return m.Label, a.localizedEffortLabel(activeLvl, activeLvl)
+				return label, a.localizedEffortLabel(activeLvl, activeLvl)
 			}
-			return m.Label, ""
+			return label, ""
 		}
 	}
 	if effort != "" {
@@ -233,6 +238,11 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	provName := providerDisplayName(p)
 	if compact {
 		if modelID != "" {
+			if p == ProviderZCode {
+				if _, bare, ok := strings.Cut(modelID, "::"); ok {
+					modelID = bare
+				}
+			}
 			return truncateRunes(modelID, 12)
 		}
 		return provName
@@ -241,6 +251,15 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 		return provName
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
+	if p == ProviderZCode && effLbl == "" {
+		// Fall back to the bare model name when the provider catalog has not
+		// loaded yet (or on WSL) so long provider::model IDs are not truncated
+		// before the model name appears.
+		if _, bare, ok := strings.Cut(baseLbl, "::"); ok && bare != "" {
+			baseLbl = bare
+		}
+		return truncateRunes(baseLbl, 32)
+	}
 	name := baseLbl
 	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi && p != ProviderMiMoCode && p != ProviderKimi && p != ProviderDSH && p != ProviderDroid {
 		name = provName + " · " + name
@@ -1843,13 +1862,13 @@ func (a *App) renderModelChoiceList(
 				hasEfforts := len(choice.Efforts) > 0
 				subOpen := a.ModelPicker.SubmenuIdx == idx
 
-				label := choice.Label
-				if choice.ID == "" {
-					label = a.t("model.default")
+				rowLabel, source := a.modelChoiceLabel(choice)
+				label := rowLabel
+				if source != "" {
+					label = choice.Label
 				}
 				ic, icColor := modelIconAndColor(choice.IconKind, pal)
 				multiplier := ""
-				rowLabel := label
 				if choice.TokenMultiplier > 0 {
 					multiplier = strconv.FormatFloat(choice.TokenMultiplier, 'f', -1, 64) + "×"
 					rowLabel += " " + multiplier
@@ -1927,6 +1946,9 @@ func (a *App) renderModelChoiceList(
 							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						}
 					})
+					if source != "" {
+						ui.Text(source).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MaxWidth(134))
+					}
 					if multiplier != "" {
 						ui.Text(multiplier).Style(s.FontSize(12), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 					}
@@ -1934,8 +1956,8 @@ func (a *App) renderModelChoiceList(
 						ui.Icon(icons.chevronR).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					} else if selected {
 						ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
-					} else if multiplier != "" {
-						// Reserve the checkmark slot so multipliers stay aligned as selection changes.
+					} else if multiplier != "" || source != "" {
+						// Reserve the checkmark slot so trailing labels stay aligned as selection changes.
 						ui.Box().Style(s.Width(12), s.NoShrink(true))
 					}
 				})
