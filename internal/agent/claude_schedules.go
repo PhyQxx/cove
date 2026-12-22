@@ -40,13 +40,7 @@ func (s *claudeSchedules) observe(e claudeEnvelope) bool {
 				ID, Prompt string
 				Stop       bool
 			}
-			// Claude adds fractional milliseconds of jitter to recurring jobs.
-			var result struct {
-				ID                       string
-				Recurring                bool
-				Stopped                  bool
-				NextFireAt, ScheduledFor float64
-			}
+			var result claudeScheduleResult
 			if b.IsError || json.Unmarshal(call.Input, &input) != nil || json.Unmarshal(e.ToolResult, &result) != nil {
 				continue
 			}

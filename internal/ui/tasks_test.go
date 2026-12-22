@@ -1,13 +1,162 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"cove/internal/agent"
 )
+
+func TestSessionSchedules(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			if locale == "en" {
+				tt.Resize(880, 580)
+			}
+			th := a.activeThread()
+			th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "mock-session"
+			a.deleteOpenCodeSchedule = func(context.Context, string, string) error { return nil }
+			a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
+				if p != agent.ProviderOpenCode || session != "mock-session" {
+					return nil, nil
+				}
+				return []agent.Schedule{{ID: "a", Name: "Check build", Next: time.Date(2090, 1, 1, 10, 30, 0, 0, time.Local), Once: true},
+					{ID: "b", Name: "Check review", Interval: "5 min", Next: time.Now().Add(3 * time.Minute)}}, nil
+			}
+			a.Sync()
+			interval := a.tf("quota.minutes", map[string]any{"minutes": 5})
+			frameUntil(t, tt, "visible thread timers", func() bool { return tt.HasText("Check build") && tt.HasText("10:30") && tt.HasText(interval) })
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "schedules-"+locale+".png"), tt.Image())
+			}
+			th.SessionID = "other"
+			a.Sync()
+			tt.Frame()
+			if tt.HasText("Check build") || tt.HasText("Check review") {
+				t.Fatal("timer leaked across sessions")
+			}
+		})
+	}
+}
+
+func TestDeleteSessionTimer(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "chat"
+	var attempts atomic.Int32
+	a.listSchedules = func(context.Context, agent.Provider, string) ([]agent.Schedule, error) {
+		if attempts.Load() == 2 {
+			return nil, nil
+		}
+		return []agent.Schedule{{ID: "aut_test", Name: "Check preview"}}, nil
+	}
+	a.deleteOpenCodeSchedule = func(ctx context.Context, session, id string) error {
+		if session != "chat" || id != "aut_test" {
+			t.Errorf("wrong target %q %q", session, id)
+		}
+		if attempts.Add(1) == 1 {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	a.Sync()
+	frameUntil(t, tt, "timer", func() bool { return tt.HasText("Check preview") })
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	click(a.t("chat.deleteTimer"))
+	if attempts.Load() != 0 || !tt.HasText(a.t("chat.confirmDeleteTimer")) {
+		t.Fatal("missing confirmation")
+	}
+	tt.Advance(4 * time.Second)
+	click(a.t("chat.deleteTimer"))
+	click(a.t("chat.confirmDeleteTimer"))
+	frameUntil(t, tt, "failure feedback", func() bool { return tt.HasText(a.t("chat.deleteTimerFailed")) })
+	if !tt.HasText("Check preview") {
+		t.Fatal("failed deletion hid the timer")
+	}
+	click(a.t("chat.deleteTimer"))
+	click(a.t("chat.confirmDeleteTimer"))
+	frameUntil(t, tt, "removed timer", func() bool { return !tt.HasText("Check preview") })
+}
+
+func TestSessionTimerRefresh(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "first"
+	started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
+	a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
+		if session == "first" {
+			started <- struct{}{}
+			<-ctx.Done()
+			cancelled <- struct{}{}
+			return []agent.Schedule{{ID: "old", Name: "Old timer"}}, nil
+		}
+		return []agent.Schedule{{ID: "new", Name: "New timer"}}, nil
+	}
+	a.Sync()
+	tt.Frame()
+	frameUntil(t, tt, "first lookup", func() bool { return len(started) > 0 })
+	th.SessionID = "second"
+	a.Sync()
+	tt.Frame()
+	frameUntil(t, tt, "lookup cancellation", func() bool { return len(cancelled) > 0 })
+	frameUntil(t, tt, "new session", func() bool { return tt.HasText("New timer") })
+	if tt.HasText("Old timer") {
+		t.Fatal("cancelled lookup populated a different session")
+	}
+	a.listSchedules = func(context.Context, agent.Provider, string) ([]agent.Schedule, error) { return nil, nil }
+	a.applyAgentEvent(th, &Message{ID: "turn"}, agent.Event{Kind: agent.EventToolEnd, ToolID: "tool", ToolLabel: "automation.delete"}, nil, false)
+	frameUntil(t, tt, "cancelled timer", func() bool { return !tt.HasText("New timer") })
+}
+
+func TestLiveClaudeSchedules(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderClaude, "mock-session"
+	m := &Message{ID: "mock-turn"}
+	th.Messages = []*Message{m}
+	a.Sync()
+	tt.Frame()
+	e := agent.Event{Kind: agent.EventSchedules, SessionID: th.SessionID, Schedules: []agent.Schedule{{ID: "a", Name: "Inspect preview", Rule: "*/5 * * * *"}}}
+	a.applyAgentEvent(th, m, e, nil, false)
+	tt.Frame()
+	if !tt.HasText("Inspect preview") {
+		t.Fatal("session timer missing above composer")
+	}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventSchedules, SessionID: th.SessionID}, nil, false)
+	tt.Frame()
+	if tt.HasText("Inspect preview") {
+		t.Fatal("cancelled session timer still visible")
+	}
+	e.Schedules = []agent.Schedule{{ID: "b", Name: "One-time check", Once: true, Next: time.Now().Add(59500 * time.Millisecond)}, e.Schedules[0]}
+	a.applyAgentEvent(th, m, e, nil, false)
+	tt.Frame()
+	if !tt.HasText("One-time check") || !tt.HasText("in 01:00") {
+		t.Fatal("one-shot countdown missing")
+	}
+	tt.Advance(5 * time.Second)
+	if !tt.HasText("in 00:55") {
+		t.Fatal("countdown did not follow the UI clock")
+	}
+	tt.Advance(2 * time.Minute)
+	if tt.HasText("One-time check") || !tt.HasText("Inspect preview") {
+		t.Fatal("only the one-shot timer should expire")
+	}
+}
 
 func TestAgentTaskPanel(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
@@ -149,5 +298,29 @@ func TestAgentTaskQueue(t *testing.T) {
 	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "mock-process"}}}, nil, false)
 	if sent != "mock follow-up" || len(th.Queue) != 0 || len(th.Messages) != 3 {
 		t.Fatalf("delivery %q, queue %v", sent, th.Queue)
+	}
+}
+
+type timerFixture struct{ name string }
+
+func (f *timerFixture) Watch(ctx context.Context, yield func([]agent.Schedule) bool) {
+	yield([]agent.Schedule{{ID: "mock-timer", Name: f.name}})
+	<-ctx.Done()
+}
+
+func TestResumedSessionTimers(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderQwen, "chat"
+	a.Sync()
+	tt.Frame()
+	for _, name := range []string{"First timer", "Replacement timer"} {
+		source := &timerFixture{name}
+		a.applyAgentEvent(th, &Message{ID: "turn"}, agent.Event{Kind: agent.EventSession, SessionID: "chat", SessionTimers: source}, nil, false)
+		frameUntil(t, tt, name, func() bool { return tt.HasText(name) })
+	}
+	if tt.HasText("First timer") {
+		t.Fatal("resumed chat retained an old worker's timers")
 	}
 }

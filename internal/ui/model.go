@@ -546,6 +546,9 @@ type Thread struct {
 	finishAnalytics   func(agent.TurnOutcome)
 	analyticsDay      string
 	tasks             []agent.BackgroundTask
+	liveTimers        []agent.Schedule
+	sessionTimers     agent.TimerSource
+	scheduleRev       *ui.Signal[int]
 	statusSig         *ui.Signal[ThreadStatus]
 	turnRev           *ui.Signal[int]
 	filesRev          *ui.Signal[int]

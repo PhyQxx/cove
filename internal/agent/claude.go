@@ -195,6 +195,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 	commands := make(map[string]bool)
 
 	var background []BackgroundTask
+	var timers claudeTimers
 	var schedules claudeSchedules
 	var goal claudeGoal
 	if req.Provider == ProviderClaude && req.SessionGoal != nil && !req.ForkSession && req.SessionID != "" {
@@ -237,6 +238,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			// Emit EventSession only when the session ID changes so every
 			// streaming token does not trigger a duplicate UI-thread wakeup.
 			if env.SessionID != lastSessionID {
+				timers = claudeTimers{}
 				lastSessionID = env.SessionID
 				emit(Event{Kind: EventSession, SessionID: env.SessionID})
 			}
@@ -373,6 +375,9 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 						emit(Event{Kind: EventText, Text: blk.Text})
 					}
 				case "tool_use":
+					if parent == "" {
+						timers.start(blk)
+					}
 					if steps := parseClaudePlanTool(blk.Name, blk.Input, &state.tasks); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
@@ -417,6 +422,9 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			}
 			for _, blk := range env.Message.Content {
 				if blk.Type == "tool_result" {
+					if parent == "" && timers.finish(blk, env.ToolResult) {
+						emit(Event{Kind: EventSchedules, SessionID: lastSessionID, Schedules: activeSchedules(slices.Clone(timers.jobs))})
+					}
 					raw := rawToolResultText(blk.Content)
 					var detail, full string
 					if commands[blk.ToolUseID] {

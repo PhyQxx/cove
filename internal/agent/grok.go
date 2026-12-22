@@ -20,6 +20,7 @@ func grokACPConfig(req RunRequest) acpConfig {
 
 type grokNotifications struct {
 	workflows    map[string]string
+	timers       []Schedule
 	hookBatchSeq int
 	legacyIDs    map[string][]string
 	legacySeq    int
@@ -66,26 +67,34 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 			EventID string `json:"eventId"`
 		} `json:"_meta"`
 		Update struct {
-			Kind               string        `json:"sessionUpdate"`
-			TaskID             string        `json:"task_id"`
-			SubagentID         string        `json:"subagent_id"`
-			Status             string        `json:"status"`
-			SubagentType       string        `json:"subagent_type"`
-			Output             string        `json:"output"`
-			MonitorDescription string        `json:"monitor_description"`
-			RunID              string        `json:"run_id"`
-			Objective          string        `json:"objective"`
-			LastEvent          string        `json:"last_event"`
-			LastEventDetail    string        `json:"last_event_detail"`
-			ResultSummary      string        `json:"result_summary"`
-			HookEventName      string        `json:"event_name"`
-			HookRuns           []grokHookRun `json:"runs"`
+			Kind               string          `json:"sessionUpdate"`
+			TaskID             json.RawMessage `json:"task_id"`
+			SubagentID         string          `json:"subagent_id"`
+			Status             string          `json:"status"`
+			ID                 json.RawMessage `json:"id"`
+			HumanSchedule      string          `json:"human_schedule"`
+			NextFireAt         json.RawMessage `json:"next_fire_at"`
+			Prompt             string          `json:"prompt"`
+			SubagentType       string          `json:"subagent_type"`
+			Output             string          `json:"output"`
+			MonitorDescription string          `json:"monitor_description"`
+			RunID              string          `json:"run_id"`
+			Objective          string          `json:"objective"`
+			LastEvent          string          `json:"last_event"`
+			LastEventDetail    string          `json:"last_event_detail"`
+			ResultSummary      string          `json:"result_summary"`
+			HookEventName      string          `json:"event_name"`
+			HookRuns           []grokHookRun   `json:"runs"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &envelope) != nil || envelope.SessionID != sessionID {
 		return
 	}
 	u := envelope.Update
+	var taskID string
+	if len(u.TaskID) > 0 && json.Unmarshal(u.TaskID, &taskID) != nil {
+		taskID = normalizeRPCID(u.TaskID)
+	}
 	// A notification can arrive on both the generic and vendor-specific routes.
 	switch u.Kind {
 	case "task_backgrounded", "task_completed", "task_failed", "task_cancelled", "subagent_spawned", "subagent_finished":
@@ -101,6 +110,28 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 	}
 	status := Event{Kind: EventStatus}
 	switch u.Kind {
+	case "scheduled_task_created", "scheduled_task_fired", "scheduled_task_deleted":
+		id := firstNonEmpty(taskID, strings.Trim(string(firstMeaningfulRaw(u.ID)), `"`))
+		if id == "" || sessionID == "" {
+			return
+		}
+		job := Schedule{ID: id, Next: quotaTimestamp(u.NextFireAt), Once: true}
+		n.timers = slices.DeleteFunc(n.timers, func(old Schedule) bool {
+			if old.ID != id {
+				return false
+			}
+			job.Name, job.Rule = old.Name, old.Rule
+			return true
+		})
+		// A recurring task reports another deadline when it fires.
+		if u.Kind != "scheduled_task_deleted" && !job.Next.IsZero() {
+			job.Name = truncateLine(firstNonEmpty(u.Prompt, job.Name), 120)
+			job.Rule = firstNonEmpty(u.HumanSchedule, job.Rule)
+			n.timers = append(n.timers, job)
+		}
+		n.timers = activeSchedules(n.timers)
+		emit(Event{Kind: EventSchedules, SessionID: sessionID, Schedules: slices.Clone(n.timers)})
+		return
 	case "hook_execution":
 		n.emitHooks(envelope.Meta.EventID, u.HookEventName, u.HookRuns, emit)
 		return
@@ -113,10 +144,10 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 		defer tasks.set(n.taskID("subagent", u.SubagentID, false), "", "", false)
 		status.StatusKey, status.ToolDetail = "chat.grok.subagentFinished", firstNonEmpty(u.Output, u.SubagentType)
 	case "task_backgrounded":
-		tasks.set(n.taskID("task", u.TaskID, true), "", u.MonitorDescription, true)
+		tasks.set(n.taskID("task", taskID, true), "", u.MonitorDescription, true)
 		status.StatusKey, status.ToolDetail = "chat.grok.taskStarted", u.MonitorDescription
 	case "task_completed", "task_failed", "task_cancelled":
-		defer tasks.set(n.taskID("task", u.TaskID, false), "", "", false)
+		defer tasks.set(n.taskID("task", taskID, false), "", "", false)
 		status.StatusKey, status.ToolDetail = "chat.grok.taskFinished", firstNonEmpty(u.Output, u.ResultSummary)
 	case "workflow_updated":
 		if u.RunID != "" {
