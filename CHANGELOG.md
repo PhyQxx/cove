@@ -4,6 +4,16 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.51.0 (2026-12-22)
+
+Changes since `v0.50.0`.
+
+- fix(ui): prevent pairing code regeneration loops in remote settings (#359)
+- feat(chat): show session timers above the composer (#344)
+- feat(analytics): count new and daily active chats without sending IDs (#358)
+- fix(agent): keep sessions attached until background work finishes (#346)
+- feat(ui): search models by name or ID in the model picker (#352)
+
 ## v0.50.0 (2026-12-22)
 
 Changes since `v0.49.0`.
