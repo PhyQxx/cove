@@ -620,19 +620,30 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		chatID = b.Chats[0].ID
 	}
 
+	user, err := mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
+		Kind:        "user",
+		Sender:      "Owner · Cove",
+		Text:        userText,
+		Attachments: botAttachmentPaths(atts),
+	})
+	if err == nil {
+		a.markOutgoingBubble(user.ID)
+		a.runBotChatReply(b, chatID, userText, atts, "")
+	}
+}
+
+func botAttachmentPaths(atts []Attachment) []string {
 	attPaths := make([]string, 0, len(atts))
 	for _, att := range atts {
 		if strings.TrimSpace(att.Path) != "" {
 			attPaths = append(attPaths, att.Path)
 		}
 	}
-	user, _ := mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:        "user",
-		Sender:      "Owner · Cove",
-		Text:        userText,
-		Attachments: attPaths,
-	})
-	a.markOutgoingBubble(user.ID)
+	return attPaths
+}
+
+func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attachment, history string) {
+	mgr := a.ensureBotsManager()
 
 	// Headless tests run with Runner == nil; keep deterministic synthetic replies there.
 	if a.Runner == nil {
@@ -665,12 +676,16 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		return
 	}
 
-	sessionID := ""
+	sessionID, generation := "", ""
 	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			generation = ch.SessionCacheGeneration
 			handover = ch.HandoverSummary
+			if history != "" {
+				handover = strings.TrimSpace(handover + "\n" + history)
+			}
 			break
 		}
 	}
@@ -691,17 +706,18 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 	}
 	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
 	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == "", handover),
-		SessionID:    sessionID,
-		Images:       imgPaths,
-		Files:        filePaths,
-		Model:        model,
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot::" + b.ID + "::" + chatID,
+		Provider:               prov,
+		WorktreePath:           workDir,
+		Prompt:                 buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == "", handover),
+		SessionID:              sessionID,
+		SessionCacheGeneration: generation,
+		Images:                 imgPaths,
+		Files:                  filePaths,
+		Model:                  model,
+		Effort:                 strings.TrimSpace(b.Effort),
+		ServiceTier:            strings.TrimSpace(b.ServiceTier),
+		Mode:                   bots.ParsePermissionMode(prov, b.PermissionMode),
+		ThreadID:               "bot::" + b.ID + "::" + chatID,
 	}
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
