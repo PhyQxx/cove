@@ -2248,11 +2248,16 @@ func TestBotGoalsHome(t *testing.T) {
 			frameUntil(t, tt, "create goal", func() bool { return len(m.GoalBoards()[b.ID].Goals) == 1 && a.bots.goals.draft == nil })
 			tt.Frame()
 			click("goal.pause")
-			frameUntil(t, tt, "pause goal", func() bool { return m.GoalBoards()[b.ID].Goals[0].Status == "paused" })
-			tt.Frame()
+			// The manager unlocks before posting the UI refresh, so wait for the next action too.
+			frameUntil(t, tt, "pause goal", func() bool {
+				_, visible := tt.Find(a.t("goal.resume"))
+				return visible && m.GoalBoards()[b.ID].Goals[0].Status == "paused"
+			})
 			click("goal.resume")
-			frameUntil(t, tt, "resume goal", func() bool { return m.GoalBoards()[b.ID].Goals[0].Status == "active" })
-			tt.Frame()
+			frameUntil(t, tt, "resume goal", func() bool {
+				_, visible := tt.Find(a.t("goal.pause"))
+				return visible && m.GoalBoards()[b.ID].Goals[0].Status == "active"
+			})
 			click("bots.goals.settings")
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "goals-"+tc.locale+".png"), tt.Image())
