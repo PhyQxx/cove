@@ -211,6 +211,16 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Advance(250 * time.Millisecond)
+			path := filepath.Join(mgr.Store().BotDir(remoteBot.Slug), "SOUL.md")
+			if err := os.WriteFile(path, []byte("External mock role\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !mgr.SyncAllSidecars() {
+				t.Fatal("remote host missed SOUL.md change")
+			}
+			frameUntil(t, tester, "external SOUL change reached remote editor", func() bool {
+				return r.bots.soulDraft.Peek() == "External mock role"
+			})
 			if err := tester.Click("MEMORY"); err != nil {
 				t.Fatal(err)
 			}
