@@ -4,6 +4,15 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.50.0 (2026-12-22)
+
+Changes since `v0.49.0`.
+
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(ui): prevent composer from clipping last-line descenders (#342)
+- fix(git,ui): skip nested linked worktrees and reconcile on parent deletion (#341)
+
 ## v0.49.0 (2026-12-21)
 
 Changes since `v0.48.0`.
