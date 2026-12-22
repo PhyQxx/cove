@@ -3891,13 +3891,10 @@ func TestBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 			// Release executor and verify Done status appears in both chat strip and Memory inspector.
 			close(release)
 			frameUntil(t, tt, "distill done status", func() bool {
-				return mgr.DistillStatus(bot.ID).State == bots.DistillStateDone
+				status := mgr.DistillStatus(bot.ID)
+				return status.State == bots.DistillStateDone && tt.HasText(a.botDistillStatusLabel(status))
 			})
-			tt.Frame()
 			wantDone := a.botDistillStatusLabel(mgr.DistillStatus(bot.ID))
-			if !tt.HasText(wantDone) {
-				t.Fatalf("expected done distill status %q in UI, got %q", wantDone, tt.Texts())
-			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "bot_context_reset_and_distill_done_"+tc.name+".png"), tt.Image())
 			}
