@@ -90,21 +90,19 @@ type botsUIState struct {
 	showClosed            bool
 
 	// Retained draft signals so inputs never lose focus across rebuilds.
-	composerDraft     *ui.Signal[string]
-	composerDraftKey  string
-	composerDrafts    map[string]string
-	mentionSel        *ui.Signal[int]
-	mentionDismissed  bool
-	mentionForceOpen  bool
-	mentionLastInput  string
-	customDecision    *ui.Signal[string]
-	soulDraft         *ui.Signal[string]
-	soulDraftBot      string
-	heartbeatDraft    *ui.Signal[string]
-	heartbeatDraftBot string
-	memory            botMemoryState
-	newAbilityDraft   *ui.Signal[string]
-	newUserDraft      *ui.Signal[string]
+	composerDraft    *ui.Signal[string]
+	composerDraftKey string
+	composerDrafts   map[string]string
+	mentionSel       *ui.Signal[int]
+	mentionDismissed bool
+	mentionForceOpen bool
+	mentionLastInput string
+	customDecision   *ui.Signal[string]
+	soulDraft        botFileDraft
+	heartbeatDraft   botFileDraft
+	memory           botMemoryState
+	newAbilityDraft  *ui.Signal[string]
+	newUserDraft     *ui.Signal[string]
 
 	// Live Git Diff view state for Bot Inspector Diff tab.
 	diffWorkerID string
@@ -270,8 +268,6 @@ func (a *App) ensureBotsState() *botsUIState {
 			composerDraft:         ui.NewSignal(""),
 			mentionSel:            ui.NewSignal(0),
 			customDecision:        ui.NewSignal(""),
-			soulDraft:             ui.NewSignal(""),
-			heartbeatDraft:        ui.NewSignal(""),
 			newAbilityDraft:       ui.NewSignal(""),
 			newUserDraft:          ui.NewSignal(""),
 			diffLayout:            ui.NewSignal(0),
@@ -596,15 +592,6 @@ func (a *App) syncActiveBotSelection() {
 	if st.composerDraftKey == "" {
 		st.composerDraftKey = st.currentComposerKey()
 	}
-	if st.soulDraftBot != cur.ID {
-		st.soulDraftBot = cur.ID
-		// Create fresh signals during lazy initialization so render-time init never writes an observed signal.
-		st.soulDraft = ui.NewSignal(cur.Soul)
-	}
-	if st.heartbeatDraftBot != cur.ID {
-		st.heartbeatDraftBot = cur.ID
-		st.heartbeatDraft = ui.NewSignal(cur.Heartbeat)
-	}
 }
 
 func (a *App) activeBot() *bots.Bot {
@@ -676,10 +663,6 @@ func (a *App) openBotChat(botID, chatID string) {
 			if chatID == "" && len(b.Chats) > 0 {
 				st.activeChat = b.Chats[0].ID
 			}
-			st.soulDraftBot = b.ID
-			st.soulDraft.Set(b.Soul)
-			st.heartbeatDraftBot = b.ID
-			st.heartbeatDraft.Set(b.Heartbeat)
 		}
 	}
 	st.syncComposerDraft(st.currentComposerKey())
@@ -895,8 +878,8 @@ func (a *App) confirmDeleteBotOrGroup() {
 			st.activeBotID = ""
 			st.activeChat = ""
 			st.activeWkID = ""
-			st.soulDraftBot = ""
-			st.heartbeatDraftBot = ""
+			st.soulDraft = botFileDraft{}
+			st.heartbeatDraft = botFileDraft{}
 			if rest := mgr.Bots(); len(rest) > 0 {
 				next := rest[0]
 				st.viewKind = botViewChat
@@ -904,10 +887,6 @@ func (a *App) confirmDeleteBotOrGroup() {
 				if len(next.Chats) > 0 {
 					st.activeChat = next.Chats[0].ID
 				}
-				st.soulDraftBot = next.ID
-				st.soulDraft.Set(next.Soul)
-				st.heartbeatDraftBot = next.ID
-				st.heartbeatDraft.Set(next.Heartbeat)
 			} else if grps := mgr.Groups(); len(grps) > 0 {
 				st.viewKind = botViewGroup
 				st.activeGrpID = grps[0].ID
