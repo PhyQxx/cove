@@ -4,6 +4,16 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.52.0 (2026-12-22)
+
+Changes since `v0.51.0`.
+
+- feat(bots): open a local bot folder from the sidebar context menu (#364)
+- feat(chat): add an @ menu for workspace files and agent tools (#363)
+- fix(ui): align leading icons with the first line of multiline text (#362)
+- feat(bots): add six MCP connector presets and group apps by use case (#361)
+- fix(chat): render Codex annotations and preserve ACP resources (#360)
+
 ## v0.51.0 (2026-12-22)
 
 Changes since `v0.50.0`.
