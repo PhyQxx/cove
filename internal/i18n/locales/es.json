@@ -662,6 +662,8 @@
   "model.searchAgents": "Buscar agentes",
   "model.noAgentsFound": "No hay agentes que coincidan",
   "model.handoffTitle": "Nuevo chat vacío en este espacio",
+  "model.zcode.codingPlan": "Coding Plan",
+  "model.zcode.apiKey": "Clave API",
   "model.default": "Predeterminado (CLI)",
   "reply.approvedDone": "Comando completado y todas las pruebas superadas. Listo para hacer commit.",
   "reply.updatedFile": "Se actualizó `{file}` según lo solicitado y se verificaron las pruebas del worktree.",

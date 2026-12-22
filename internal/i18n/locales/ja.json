@@ -662,6 +662,8 @@
   "model.searchAgents": "Agent を検索",
   "model.noAgentsFound": "一致する Agent がありません",
   "model.handoffTitle": "同じワークスペースで空のチャットを開始",
+  "model.zcode.codingPlan": "Coding Plan",
+  "model.zcode.apiKey": "API キー",
   "model.default": "デフォルト（CLI）",
   "reply.approvedDone": "コマンドが完了し、すべてのテストに合格しました。コミットできます。",
   "reply.updatedFile": "`{file}` を更新し、Worktree 内のテストを確認しました。",

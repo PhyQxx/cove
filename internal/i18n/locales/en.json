@@ -698,6 +698,8 @@
   "model.searchAgents": "Search agents",
   "model.noAgentsFound": "No matching agents",
   "model.handoffTitle": "New blank chat in this workspace",
+  "model.zcode.codingPlan": "Coding Plan",
+  "model.zcode.apiKey": "API Key",
   "model.default": "Default (CLI)",
   "reply.approvedDone": "Command completed and all tests passed. Ready to commit changes.",
   "reply.updatedFile": "Updated `{file}` as requested and verified worktree tests.",

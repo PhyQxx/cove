@@ -1114,23 +1114,15 @@ func startZCodeAppServerWithArgs(
 			}
 
 			extraSend := map[string]any{}
-			if modelID := strings.TrimSpace(req.Model); modelID != "" {
-				defaultProvider := sessionInfo.DefaultProvider
-				if defaultProvider == "" && req.wsl == nil {
-					defaultProvider = resolveZCodeDefaultProvider(req)
+			if sel, ok := sessionInfo.modelSelection(req); ok {
+				if level := sessionInfo.reasoningLevel(sel, req.Effort); level != "" {
+					sel["options"] = map[string]string{"reasoningLevel": level}
 				}
-				// ZCode's strict schemas require both providerId and modelId; resolve bare
-				// model IDs against the session snapshot/config and omit if unresolvable.
-				if sel, ok := resolveZCodeModelSelection(modelID, sessionInfo.AvailableModels, defaultProvider); ok {
-					if level := sessionInfo.reasoningLevel(sel, req.Effort); level != "" {
-						sel["options"] = map[string]string{"reasoningLevel": level}
-					}
-					extraSend["modelSelection"] = sel
-					_, _ = callRPC(runCtx, "session/setModel", map[string]any{
-						"sessionId": sid,
-						"model":     sel,
-					})
-				}
+				extraSend["modelSelection"] = sel
+				_, _ = callRPC(runCtx, "session/setModel", map[string]any{
+					"sessionId": sid,
+					"model":     sel,
+				})
 			}
 
 			turnSubmitted.Store(true)
@@ -1641,62 +1633,6 @@ func (info zcodeSessionInfo) reasoningLevel(sel map[string]any, effort string) s
 	return current
 }
 
-func resolveZCodeDefaultProvider(req RunRequest) string {
-	var baseDirs []string
-	if zcodeHome := strings.TrimSpace(req.getenv("ZCODE_HOME")); zcodeHome != "" {
-		baseDirs = append(baseDirs, zcodeHome)
-	} else if home := req.getenv("HOME"); home != "" {
-		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
-	}
-	for _, base := range baseDirs {
-		for _, rel := range []string{
-			filepath.Join("v2", "provider_config.json"),
-			filepath.Join("v2", "config.json"),
-			filepath.Join("cli", "config.json"),
-		} {
-			raw, err := os.ReadFile(filepath.Join(base, rel))
-			if err != nil {
-				continue
-			}
-			var doc struct {
-				Config *struct {
-					DefaultModelSelection *struct {
-						ProviderID string `json:"providerId"`
-					} `json:"defaultModelSelection"`
-				} `json:"config"`
-				DefaultModelSelection *struct {
-					ProviderID string `json:"providerId"`
-				} `json:"defaultModelSelection"`
-				Model *struct {
-					Main    string `json:"main"`
-					Default string `json:"default"`
-				} `json:"model"`
-			}
-			if json.Unmarshal(raw, &doc) != nil {
-				continue
-			}
-			if doc.Config != nil && doc.Config.DefaultModelSelection != nil {
-				if p := strings.TrimSpace(doc.Config.DefaultModelSelection.ProviderID); p != "" {
-					return p
-				}
-			}
-			if doc.DefaultModelSelection != nil {
-				if p := strings.TrimSpace(doc.DefaultModelSelection.ProviderID); p != "" {
-					return p
-				}
-			}
-			if doc.Model != nil {
-				for _, m := range []string{doc.Model.Main, doc.Model.Default} {
-					if prov, id, ok := strings.Cut(strings.TrimSpace(m), "/"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
-						return strings.TrimSpace(prov)
-					}
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func emitZCodeTitle(sid, title, source string, emit func(Event)) {
 	// A default or first_input title is a placeholder, including during replay.
 	if title = strings.TrimSpace(title); title != "" && (source == "generated" || source == "custom") {
@@ -1737,34 +1673,30 @@ func resolveZCodeModelSelection(rawModel string, available []zcodeModelRef, defa
 		}, true
 	}
 	defaultProvider = strings.TrimSpace(defaultProvider)
-	matchCatalog := func(eq func(a, b string) bool) (zcodeModelRef, bool) {
-		var first zcodeModelRef
-		found := false
-		for _, entry := range available {
-			if !eq(entry.ModelID, modelID) {
-				continue
-			}
-			if defaultProvider != "" && entry.ProviderID == defaultProvider {
-				return entry, true
-			}
-			if !found {
-				first = entry
-				found = true
-			}
+	// Only unqualified IDs are eligible for plan preference. Within the
+	// same tier prefer exact spelling, then the session's current provider.
+	var best zcodeModelRef
+	bestRank := 0
+	for _, entry := range available {
+		if !strings.EqualFold(entry.ModelID, modelID) {
+			continue
 		}
-		return first, found
+		rank := 1
+		if zcodeCodingPlan(entry.ProviderID) {
+			rank += 4
+		}
+		if entry.ModelID == modelID {
+			rank += 2
+		}
+		if entry.ProviderID == defaultProvider {
+			rank++
+		}
+		if rank > bestRank {
+			best, bestRank = entry, rank
+		}
 	}
-	if m, ok := matchCatalog(func(a, b string) bool { return a == b }); ok {
-		return map[string]any{
-			"providerId": m.ProviderID,
-			"modelId":    m.ModelID,
-		}, true
-	}
-	if m, ok := matchCatalog(strings.EqualFold); ok {
-		return map[string]any{
-			"providerId": m.ProviderID,
-			"modelId":    m.ModelID,
-		}, true
+	if bestRank > 0 {
+		return map[string]any{"providerId": best.ProviderID, "modelId": best.ModelID}, true
 	}
 	// Check slash-qualified providerId/modelId only after catalog lookup so models
 	// whose own ID contains '/' (e.g. openrouter's "openai/gpt-4o") match verbatim first.
