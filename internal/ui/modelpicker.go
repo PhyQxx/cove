@@ -206,22 +206,7 @@ func (a *App) localizedEffortLabel(level, fallback string) string {
 }
 
 func (a *App) modelChoiceLabel(ch agent.ModelChoice) (label, source string) {
-	if ch.ID == "" {
-		return a.t("model.default"), ""
-	}
-	source = ch.SourceName
-	if ch.SourceLabelKey != "" {
-		kind := a.t(ch.SourceLabelKey)
-		if source == "" {
-			source = kind
-		} else if !strings.Contains(source, kind) {
-			source = kind + " · " + source
-		}
-	}
-	if source == "" {
-		return ch.Label, ""
-	}
-	return ch.Label + " · " + source, source
+	return ch.DisplayLabel(a.t)
 }
 
 func (a *App) modelDisplayLabel(p Provider, modelID, effort string) (baseLabel, effortLabel string) {
@@ -267,6 +252,12 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
 	if p == ProviderZCode && effLbl == "" {
+		// Fall back to the bare model name when the provider catalog has not
+		// loaded yet (or on WSL) so long provider::model IDs are not truncated
+		// before the model name appears.
+		if _, bare, ok := strings.Cut(baseLbl, "::"); ok && bare != "" {
+			baseLbl = bare
+		}
 		return truncateRunes(baseLbl, 32)
 	}
 	name := baseLbl

@@ -985,7 +985,7 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: m.Label,
-			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
+			Models:       core.ConvertAgentModelsLocalized(a.modelsForProvider(m.Provider), a.t),
 			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
 		})
 	}

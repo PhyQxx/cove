@@ -4690,6 +4690,22 @@ func TestZCodePickerDistinguishesPlanAndAPIKey(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("unmatched qualified fallback and case-insensitive source dedup", func(t *testing.T) {
+		app, _ := newHeadlessApp(false, "en")
+		if got := app.composerModelLabel(ProviderZCode, "account:bigmodel-individual-coding-plan::GLM-5.4", "", false); got != "GLM-5.4" {
+			t.Fatalf("unmatched composerModelLabel = %q, want %q", got, "GLM-5.4")
+		}
+		lbl, src := app.modelChoiceLabel(agent.ModelChoice{
+			ID:             "GLM::GLM-5.4",
+			Label:          "GLM-5.4",
+			SourceLabelKey: "model.zcode.apiKey",
+			SourceName:     "BigModel api key",
+		})
+		if lbl != "GLM-5.4 · BigModel api key" || src != "BigModel api key" {
+			t.Fatalf("modelChoiceLabel = (%q, %q), want case-insensitive source dedup", lbl, src)
+		}
+	})
 }
 
 func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
