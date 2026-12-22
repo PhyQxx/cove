@@ -376,6 +376,10 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 				models = agent.DefaultModels(provider)
 			}
 			catalog.models = models
+			if p == ProviderZCode {
+				// The composer can render before the provider labels arrive.
+				a.markChat()
+			}
 			if workDir == "" {
 				a.markSettings()
 			}

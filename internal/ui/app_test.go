@@ -4641,6 +4641,57 @@ func TestHermesModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+func TestZCodePickerDistinguishesPlanAndAPIKey(t *testing.T) {
+	const model = "GLM-5.3-Flash"
+	const plan = "account:bigmodel-individual-coding-plan::" + model
+	const api = "GLM::" + model
+	cfg := `{"config":{"providerConfigRules":{"providerRules":[
+		{"providerId":"GLM","providerName":"BigModel API Key","config":{"access":{"type":"api-key"},"personalModelIds":["GLM-5.3","GLM-5.3-Flash"]}},
+		{"providerId":"account:bigmodel-individual-coding-plan","config":{"modelOrder":["GLM-5.3","GLM-5.3-Flash"],"builtinModelIds":["GLM-5.4","GLM-5.3","GLM-5.3-Flash"]}}
+	]}}}`
+	for _, tc := range []struct {
+		name, locale string
+		dark         bool
+	}{
+		{"light-en", "en", false}, {"dark-zh", "zh-Hans", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			app.ProviderModels[ProviderZCode] = append(agent.DefaultModels(agent.ProviderZCode)[:1:1], agent.ParseZCodeConfigModels([]byte(cfg))...)
+			app.LastProvider = ProviderZCode
+			app.DefaultModels[ProviderZCode] = model
+			tab := app.openBlankTab(app.focusedPane())
+			tester.Frame()
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+				tester.Advance(300 * time.Millisecond)
+			}
+			click(model + " · Coding Plan ▾")
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "zcode-sources-"+tc.name+".png"), tester.Image())
+			}
+			click(model + " · API Key")
+			if tab.NewModelID != api || app.newBlankTab().NewModelID != api {
+				t.Fatal("API Key selection lost")
+			}
+			click(model + " · API Key ▾")
+			click(model + " · Coding Plan")
+			if tab.NewModelID != plan || app.newBlankTab().NewModelID != plan {
+				t.Fatal("Coding Plan selection lost")
+			}
+			click(model + " · Coding Plan ▾")
+			click("GLM-5.4 · Coding Plan")
+			if tab.NewModelID != "account:bigmodel-individual-coding-plan::GLM-5.4" {
+				t.Fatalf("wrong provider for bundled model: %s", tab.NewModelID)
+			}
+		})
+	}
+}
+
 func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
 	// 1. Blank tab: select ZCode provider + model + permission mode in Light and Dark themes.
 	app, tester := newHeadlessApp(false, "en")
