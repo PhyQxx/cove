@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -483,6 +484,95 @@ func TestFormatMarkdownLinks(t *testing.T) {
 	}
 	if s := formatMarkdownLinks(partial+"5", wt, false); s != "PR: [acme/demo#25](https://github.com/acme/demo/pull/25)" {
 		t.Errorf("finalized autolink = %q, want shortened link", s)
+	}
+}
+
+func TestCodexFileCitations(t *testing.T) {
+	wt := t.TempDir()
+	word := filepath.Join(wt, "报告 (1).docx")
+	md := filepath.Join(wt, "sample_notes.md")
+	cite := func(path string) string {
+		return `:codex-file-citation{path="` + filepath.ToSlash(path) + `" purpose="output"}`
+	}
+	src := "Word：" + cite(word) + "\n\nMarkdown：" + cite(md)
+	want := "Word：[报告 (1).docx](" + testFileURL(word) + ")\n\nMarkdown：[sample_notes.md](" + testFileURL(md) + ")"
+	for _, streaming := range []bool{true, false} {
+		if got := formatAssistantMarkdown(src, wt, streaming); got != want {
+			t.Errorf("streaming=%v: got %q, want %q", streaming, got, want)
+		}
+	}
+	for _, literal := range []string{
+		strings.TrimSuffix(cite(md), "}"), cite("javascript:alert(1)"),
+		"`" + cite(md) + "`", "```\n" + cite(md) + "\n```", "[" + cite(md) + "](notes.md)",
+	} {
+		if got := formatAssistantMarkdown(literal, wt, true); got != literal {
+			t.Errorf("changed literal %q to %q", literal, got)
+		}
+	}
+
+	if err := os.WriteFile(md, []byte("# Sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(word, []byte("PK\x03\x04\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		th := app.activeThread()
+		th.WorktreePath = wt
+		th.Messages = []*Message{{ID: "outputs", Text: src}}
+		var opened string
+		app.openURLFunc = func(path string) { opened = path }
+		wordLink := trackMarkdownLink(app, testFileURL(word))
+		mdLink := trackMarkdownLink(app, testFileURL(md))
+		app.markChat()
+		tester.Frame()
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, fmt.Sprintf("citations-dark-%t.png", dark)), tester.Image())
+		}
+		if wordLink.W == 0 || mdLink.W == 0 {
+			t.Fatalf("missing file links: Word=%v Markdown=%v", wordLink, mdLink)
+		}
+		tester.ClickAt(markdownIconCenter(app, *wordLink))
+		if opened != word {
+			t.Fatalf("opened %q, want %q", opened, word)
+		}
+		tester.ClickAt(markdownIconCenter(app, *mdLink))
+		if pf := app.activePreviewFile(); pf == nil || pf.Path != filepath.Base(md) {
+			t.Fatalf("expected Markdown preview, got %+v", pf)
+		}
+	}
+}
+
+func TestCodexFollowupDraft(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th, tab := app.activeThread(), app.activeTab()
+	th.Provider = ProviderCodex
+	th.WorktreePath = t.TempDir()
+	if err := os.WriteFile(filepath.Join(th.WorktreePath, "sample.go"), []byte("package sample\n\nconst n = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tab.ComposerInput = "Draft"
+	th.Messages = []*Message{{ID: "next", Text: `::code-comment{title="Check count" file="sample.go" start=3 priority=2 body="Verify the total."}
+
+:codex-followup[Check totals]{prompt="Check all totals"}`}}
+	link := trackMarkdownLink(app, "#cove-followup=Check+all+totals")
+	comment := trackMarkdownLink(app, "sample.go#L3")
+	app.Sync()
+	tester.Frame()
+	if link.W == 0 || !tester.HasText("Check totals") {
+		t.Fatal("follow-up link missing")
+	}
+	tester.ClickAt(markdownIconCenter(app, *link))
+	if tab.ComposerInput != "Draft\n\nCheck all totals" || len(th.Messages) != 1 {
+		t.Fatalf("expected unsent draft, got %q, %d messages", tab.ComposerInput, len(th.Messages))
+	}
+	if comment.W == 0 {
+		t.Fatal("missing review location")
+	}
+	tester.ClickAt(markdownIconCenter(app, *comment))
+	if pf := app.activePreviewFile(); pf == nil || pf.Path != "sample.go" || pf.previewLine != 3 {
+		t.Fatalf("review preview: %+v", pf)
 	}
 }
 

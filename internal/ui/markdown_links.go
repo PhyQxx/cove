@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 
 	"github.com/egoist/mygo/style"
@@ -22,6 +23,7 @@ import (
 )
 
 const longWebURLThreshold = 52
+const followupPrefix = "#cove-followup="
 
 var (
 	reDigitsOnly       = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -475,6 +477,13 @@ func trimURLTrailingPunct(raw string) string {
 	return raw[:end]
 }
 
+func formatAssistantMarkdown(src, worktreePath string, streaming bool) string {
+	src = agent.AssistantMarkdown(src, func(label, prompt string) string {
+		return formatMarkdownLink(label, followupPrefix+url.QueryEscape(prompt))
+	})
+	return formatMarkdownLinks(src, worktreePath, streaming)
+}
+
 // formatMarkdownLinks rewrites bare GitHub, GitLab, Feishu/Lark doc, file://,
 // and long web URLs (plus redundant links whose label repeats the raw URL) into
 // compact Markdown links for display. Parsing with mygo's Markdown parser
@@ -541,9 +550,7 @@ func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 					text:  formatMarkdownLink(short, n.Dest),
 				})
 			case parser.Text:
-				// mygo's GFM autolink parser only autolinks http/https/ftp, so
-				// detect bare file:// URLs inside plain text spans and turn them
-				// into clickable abbreviated links.
+				// GFM leaves bare file:// URLs as plain text.
 				n := &in[k]
 				if n.Start < 0 || n.End > len(src) || n.Start >= n.End {
 					continue
@@ -758,6 +765,9 @@ func (a *App) webLinkIconSVG(dest string) *ui.SVG {
 }
 
 func (a *App) linkIconSVG(dest string) *ui.SVG {
+	if strings.HasPrefix(dest, followupPrefix) {
+		return icons.sparkles
+	}
 	if svg := a.webLinkIconSVG(dest); svg != nil {
 		return svg
 	}
@@ -846,6 +856,29 @@ func cloneMarkdownOptions(base *markdown.Options) *markdown.Options {
 		Reveal:         base.Reveal,
 		ShareSelection: base.ShareSelection,
 	}
+}
+
+func (a *App) assistantLinkOptions(pane *ChatPane, tab *ChatTab, th *Thread) *markdown.Options {
+	opts := a.markdownLinkOptions(&a.MarkdownOpts, pane, th)
+	open := opts.OnLink
+	opts.OnLink = func(dest string) {
+		encoded, ok := strings.CutPrefix(dest, followupPrefix)
+		if !ok {
+			open(dest)
+			return
+		}
+		prompt, err := url.QueryUnescape(encoded)
+		if err != nil || strings.TrimSpace(prompt) == "" || tab.edit != nil || pane.currentTab() != tab {
+			return
+		}
+		a.focusPane(pane)
+		if tab.ComposerInput != "" {
+			tab.ComposerInput += "\n\n"
+		}
+		tab.ComposerInput += prompt
+		a.Sync()
+	}
+	return opts
 }
 
 // A link click can occur after another pane has become active. Keep the
