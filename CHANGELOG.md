@@ -4,6 +4,18 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.56.0 (2026-12-23)
+
+Changes since `v0.55.1`.
+
+- feat(chat): copy images and click to dismiss previews (#389)
+- fix(ui): show Codex predictions promptly and after background replies (#388)
+- fix(desktop): focus window on Dock reactivation (#387)
+- fix(android): coalesce SSE notification intents with refresh (#386)
+- fix(android): reject malformed pairing QR percent escapes (#385)
+- fix(zcode): validate live model registry and unify agent sign-in (#380)
+- fix(ui): move input predictions to Chat settings (#379)
+
 ## mobile-v0.8.1 (2026-12-23)
 
 ### iOS
