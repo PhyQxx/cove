@@ -353,6 +353,8 @@
   "chat.send": "Send",
   "chat.scrollToBottom": "Scroll to bottom",
   "chat.copyMessage": "Copy message",
+  "chat.copyImage": "Copy image",
+  "chat.copyImageFailed": "Couldn’t copy image",
   "chat.editLast": "Edit last message",
   "chat.editing": "Editing last message · Sending replaces this turn and keeps file changes.",
   "chat.editUnavailable": "The conversation changed or is busy. Cancel editing and try again.",
