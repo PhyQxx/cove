@@ -4,6 +4,14 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.55.1 (2026-12-23)
+
+Changes since `v0.55.0`.
+
+- fix(bots,mobile): resolve audited mobile Bot bugs across Go backend, iOS, and Android (#378)
+- fix(mobile,bots): clear bot composers on send and sync resident bot runs to desktop (#377)
+- fix(ui): show compact Codex plugin and app mentions in the composer (#376)
+
 ## v0.55.0 (2026-12-22)
 
 Changes since `v0.54.0`.
