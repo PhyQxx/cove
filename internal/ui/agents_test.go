@@ -234,3 +234,93 @@ func TestSupportedAgentProfilesOfferHistory(t *testing.T) {
 		tt.Advance(300 * time.Millisecond)
 	}
 }
+
+func TestAgentsZCodeBigModelReauthorization(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	a.clearDemoData()
+	a.CLIStatus = make(map[agent.Provider]agent.CLIStatus)
+	for _, m := range availableModels {
+		a.CLIStatus[agent.Provider(m.Provider)] = agent.CLIStatus{Installed: false}
+	}
+	fakeBin := "/mock/zcode"
+	a.CLIStatus[agent.ProviderZCode] = agent.CLIStatus{Installed: true, Path: fakeBin}
+	a.CLIAuth = map[agent.Provider]agent.AuthStatus{
+		agent.ProviderZCode: {Provider: agent.ProviderZCode, State: agent.AuthStateConfigured},
+	}
+	started := make(chan string, 1)
+	ended := make(chan struct{}, 1)
+	a.zcodeLoginFn = func(ctx context.Context, bin string) error {
+		started <- bin
+		<-ctx.Done()
+		ended <- struct{}{}
+		return ctx.Err()
+	}
+	a.Sync()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(280 * time.Millisecond)
+	}
+	click(a.t("agents.title"))
+	click("ZCode")
+	if !tt.HasText(a.t("settings.agents.authConfigured")) || tt.HasText(a.t("settings.agents.authReady")) {
+		t.Fatal("static ZCode configuration must not appear signed in")
+	}
+	if !tt.HasText(a.t("settings.agents.zcodeLogin")) {
+		t.Fatal("ZCode has no native CLI reauthorization action")
+	}
+	select {
+	case <-started:
+		t.Fatal("rendering must not start an OAuth login")
+	default:
+	}
+	click(a.t("settings.agents.zcodeLogin"))
+	select {
+	case path := <-started:
+		if path != fakeBin {
+			t.Fatalf("wrong CLI: %q", path)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OAuth action did not invoke the chosen CLI")
+	}
+	if !tt.HasText(a.t("settings.agents.zcodeReauthorizationPending")) {
+		t.Fatal("OAuth process must visibly await user authorization")
+	}
+	click(a.t("common.cancel"))
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("OAuth process did not receive cancellation")
+	}
+	tt.Advance(280 * time.Millisecond)
+}
+
+func TestZCodeModelReadinessProviderIsolation(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	st := agent.CLIStatus{Installed: true, Path: "/mock/zcode"}
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderZCode: st}
+	c := a.workspaceCatalog(modelCatalogKey{ProviderZCode, ""}, st)
+	c.verified = true
+	c.models = []agent.ModelChoice{{ID: "api::GLM-5.3-Flash"}}
+	if a.agentModelReady(ProviderZCode, "account:bigmodel-individual-coding-plan::GLM-5.3-Flash") {
+		t.Fatal("must not authorize plan from API catalog")
+	}
+	if !a.agentModelReady(ProviderZCode, "api::glm-5.3-flash") {
+		t.Fatal("same-provider runtime model should work")
+	}
+	if a.agentModelReady(ProviderZCode, "API::GLM-5.3-Flash") {
+		t.Fatal("provider identity case must not change")
+	}
+	if !a.agentModelReady(ProviderCodex, "") {
+		t.Fatal("unrelated provider affected")
+	}
+	c.failed = true
+	c.verified = false
+	if a.agentModelReady(ProviderZCode, "api::GLM-5.3-Flash") {
+		t.Fatal("failed probe must not allow stale models")
+	}
+}

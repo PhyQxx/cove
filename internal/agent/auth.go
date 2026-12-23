@@ -14,6 +14,7 @@ type AuthState string
 const (
 	AuthStateUnknown         AuthState = "unknown"
 	AuthStateAuthenticated   AuthState = "authenticated"
+	AuthStateConfigured      AuthState = "configured"
 	AuthStateUnauthenticated AuthState = "unauthenticated"
 )
 
@@ -177,7 +178,14 @@ func probeAuthStatusWithEnv(p Provider, home string, getenv func(string) string)
 	case ProviderZCode:
 		for _, k := range []string{"ZHIPU_API_KEY", "BIGMODEL_API_KEY", "GLM_API_KEY"} {
 			if env(k) != "" {
-				return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: k}
+				return AuthStatus{Provider: p, State: AuthStateConfigured, Source: k}
+			}
+		}
+		// Static configuration/key presence cannot establish account entitlement
+		// in the runtime Provider Registry.
+		for _, k := range []string{"ZCODE_PERSONAL_PROVIDER_CONFIG_FILE", "ZCODE_CLI_CREDENTIALS_FILE"} {
+			if path := env(k); path != "" && nonEmptyJSONObject(path) {
+				return AuthStatus{Provider: p, State: AuthStateConfigured, Source: k}
 			}
 		}
 		zcodeHome := env("ZCODE_HOME")
@@ -187,11 +195,11 @@ func probeAuthStatusWithEnv(p Provider, home string, getenv func(string) string)
 		if zcodeHome != "" {
 			for _, rel := range []string{
 				filepath.Join("v2", "auth.json"),
+				filepath.Join("v2", "credentials.json"),
 				filepath.Join("v2", "provider_config.json"),
-				filepath.Join("cli", "config.json"),
 			} {
 				if nonEmptyJSONObject(filepath.Join(zcodeHome, rel)) {
-					return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: filepath.Base(rel)}
+					return AuthStatus{Provider: p, State: AuthStateConfigured, Source: filepath.Base(rel)}
 				}
 			}
 		}

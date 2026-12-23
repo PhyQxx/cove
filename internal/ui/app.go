@@ -242,14 +242,16 @@ type App struct {
 	diagramCache          diagramCacheStore
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner       agent.Runner
-	background   backgroundRuntime
-	HookServer   *agent.HookServer
-	CLIStatus    map[agent.Provider]agent.CLIStatus
-	CLIAuth      map[agent.Provider]agent.AuthStatus
-	AgentUpdater *agent.CLIUpdater
-	remote       remoteSyncState
-	resident     *residentDesktop
+	Runner           agent.Runner
+	background       backgroundRuntime
+	HookServer       *agent.HookServer
+	CLIStatus        map[agent.Provider]agent.CLIStatus
+	CLIAuth          map[agent.Provider]agent.AuthStatus
+	AgentUpdater     *agent.CLIUpdater
+	zcodeLoginCancel context.CancelFunc
+	zcodeLoginFn     func(context.Context, string) error
+	remote           remoteSyncState
+	resident         *residentDesktop
 	// tailscaleDetect probes the system tailscale CLI for the given listen
 	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
 	// so unit tests never exec external binaries.
@@ -2056,6 +2058,10 @@ func (a *App) closeLocked() {
 		a.Update.cancel = nil
 	}
 	a.closeAgentUpdates()
+	if a.zcodeLoginCancel != nil {
+		a.zcodeLoginCancel()
+		a.zcodeLoginCancel = nil
+	}
 	a.closeQuotaPolling()
 	a.stopPRPolling()
 	a.stopOverlapPolling()
@@ -3479,6 +3485,12 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		a.toast(a.t("toast.emptyPrompt"))
 		return
 	}
+	// A saved, explicitly selected ZCode model must never fall through to
+	// another agent because its current account was not verified.
+	if tab.NewProvider == ProviderZCode && !a.agentModelReady(ProviderZCode, firstNonEmpty(tab.NewModelID, a.defaultModelIDFor(ProviderZCode))) {
+		a.toast(a.t("settings.agents.zcodeModelUnavailable"))
+		return
+	}
 	model := a.syncBlankAgent(tab)
 	if agent.IsGoalCommand(agent.Provider(model.Provider), prompt) && len(atts) > 0 {
 		a.toast(a.t("goal.textOnly"))
@@ -3508,6 +3520,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	modelID := strings.TrimSpace(tab.NewModelID)
 	if modelID == "" {
 		modelID = a.defaultModelIDFor(model.Provider)
+	}
+	if !a.agentModelReady(model.Provider, modelID) {
+		a.toast(a.t("settings.agents.zcodeModelUnavailable"))
+		return
 	}
 	effort := strings.TrimSpace(tab.NewEffort)
 	if effort == "" {
@@ -4091,7 +4107,7 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 
 func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 	prov := a.NewWorktree.Provider
-	if openInTUI && !a.canSelectAgent(prov) {
+	if openInTUI && (!a.canSelectAgent(prov) || !a.agentModelReady(prov, a.NewWorktree.ModelID)) {
 		a.toast(a.agentUnavailableLabel(""))
 		return
 	}

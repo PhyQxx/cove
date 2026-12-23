@@ -73,6 +73,12 @@ func (a *App) modelsForWorkspace(p Provider, workDir string) []agent.ModelChoice
 		return nil
 	}
 	status := a.CLIStatus[agent.Provider(p)]
+	if p == ProviderZCode && status.Installed && !status.InWSL() && a.Win != nil {
+		if catalog := a.modelCatalogs[modelCatalogKey{p, ""}]; catalog != nil && catalog.status == status && catalog.verified {
+			return catalog.models
+		}
+		return nil // Never show static configured IDs as available.
+	}
 	if catalog := a.modelCatalogs[modelCatalogKey{p, workDir}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
 		return catalog.models
 	}
@@ -949,6 +955,7 @@ func (a *App) setDefaultModelForProvider(prov Provider, modelID, effort string) 
 
 	a.savePreferences()
 	a.markSettings()
+	a.markOnboarding()
 	a.markChat()
 }
 
