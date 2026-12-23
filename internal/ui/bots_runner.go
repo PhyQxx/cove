@@ -14,6 +14,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 type botRunEntry struct {
@@ -156,15 +157,198 @@ func (r *botActiveRuns) cancelMatching(substr string) {
 	}
 }
 
+func (r *botActiveRuns) activeResidentKeys() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.cancels) == 0 {
+		return nil
+	}
+	chatPrefix := fmt.Sprintf("%d:", botViewChat)
+	wkPrefix := fmt.Sprintf("%d:", botViewWorker)
+	grpPrefix := fmt.Sprintf("%d:", botViewGroup)
+	out := make([]string, 0, len(r.cancels))
+	for k := range r.cancels {
+		switch {
+		case strings.HasPrefix(k, chatPrefix):
+			if rest := strings.TrimPrefix(k, chatPrefix); rest != "" {
+				out = append(out, "chat:"+rest)
+			}
+		case strings.HasPrefix(k, wkPrefix):
+			if rest := strings.TrimPrefix(k, wkPrefix); rest != "" {
+				out = append(out, "wk:"+rest)
+			}
+		case strings.HasPrefix(k, grpPrefix):
+			if rest := strings.TrimPrefix(k, grpPrefix); rest != "" {
+				out = append(out, "grp:"+rest)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (r *botActiveRuns) cancelResidentKey(resKey string) bool {
+	if r == nil || strings.TrimSpace(resKey) == "" {
+		return false
+	}
+	if strings.HasPrefix(resKey, "grp:") && strings.HasSuffix(resKey, ":") {
+		prefix := fmt.Sprintf("%d:%s", botViewGroup, strings.TrimPrefix(resKey, "grp:"))
+		r.mu.Lock()
+		var toCancel []context.CancelFunc
+		for k, entry := range r.cancels {
+			if strings.HasPrefix(k, prefix) {
+				if entry.cancel != nil {
+					toCancel = append(toCancel, entry.cancel)
+				}
+				delete(r.cancels, k)
+			}
+		}
+		r.mu.Unlock()
+		for _, fn := range toCancel {
+			fn()
+		}
+		return len(toCancel) > 0
+	}
+	var dk string
+	switch {
+	case strings.HasPrefix(resKey, "chat:"):
+		dk = fmt.Sprintf("%d:%s", botViewChat, strings.TrimPrefix(resKey, "chat:"))
+	case strings.HasPrefix(resKey, "wk:"):
+		dk = fmt.Sprintf("%d:%s", botViewWorker, strings.TrimPrefix(resKey, "wk:"))
+	case strings.HasPrefix(resKey, "grp:"):
+		dk = fmt.Sprintf("%d:%s", botViewGroup, strings.TrimPrefix(resKey, "grp:"))
+	default:
+		return false
+	}
+	return r.cancel(dk)
+}
+
 func (a *App) botRunKey(kind botViewKind, id string) string {
 	return fmt.Sprintf("%d:%s", kind, id)
+}
+
+func (a *App) desktopKeyFromResidentBotRun(resKey string) (string, bool) {
+	switch {
+	case strings.HasPrefix(resKey, "chat:"):
+		rest := strings.TrimPrefix(resKey, "chat:")
+		if rest != "" {
+			return a.botRunKey(botViewChat, rest), true
+		}
+	case strings.HasPrefix(resKey, "wk:"):
+		rest := strings.TrimPrefix(resKey, "wk:")
+		if rest != "" {
+			return a.botRunKey(botViewWorker, rest), true
+		}
+	case strings.HasPrefix(resKey, "grp:"):
+		rest := strings.TrimPrefix(resKey, "grp:")
+		if rest != "" {
+			return a.botRunKey(botViewGroup, rest), true
+		}
+	}
+	return "", false
+}
+
+func isLatestGroupBotAssistant(msgs []bots.BotMessage, idx int) bool {
+	if idx < 0 || idx >= len(msgs) {
+		return false
+	}
+	m := msgs[idx]
+	if m.Kind != "assistant" || m.Failed || m.BotID == "" {
+		return false
+	}
+	for j := len(msgs) - 1; j > idx; j-- {
+		if msgs[j].Kind == "assistant" && msgs[j].BotID == m.BotID {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) isResidentBotRunActive(key string) bool {
+	if a.bots == nil || len(a.bots.residentRuns) == 0 {
+		return false
+	}
+	_, ok := a.bots.residentRuns[key]
+	return ok
+}
+
+func (a *App) applyResidentBotRuns(resKeys []string) bool {
+	st := a.bots
+	if st == nil {
+		if len(resKeys) == 0 {
+			return false
+		}
+		st = a.ensureBotsState()
+	}
+	next := make(map[string]string, len(resKeys))
+	for _, rk := range resKeys {
+		if dk, ok := a.desktopKeyFromResidentBotRun(rk); ok {
+			next[dk] = rk
+		}
+	}
+	changed := len(next) != len(st.residentRuns)
+	var finished []string
+	for dk, rk := range st.residentRuns {
+		if next[dk] != rk {
+			changed = true
+		}
+		if _, still := next[dk]; !still {
+			finished = append(finished, dk)
+		}
+	}
+	if !changed {
+		return false
+	}
+	st.residentRuns = next
+	// If desktop queued a follow-up while resident owned the turn, drain it now.
+	drainedGroups := map[string]bool{}
+	for _, dk := range finished {
+		if rest, ok := strings.CutPrefix(dk, fmt.Sprintf("%d:", botViewGroup)); ok {
+			if groupID, _, hasBot := strings.Cut(rest, ":"); hasBot && groupID != "" && !drainedGroups[groupID] {
+				drainedGroups[groupID] = true
+				grpKey := a.botRunKey(botViewGroup, groupID)
+				if len(st.queues[grpKey]) > 0 && st.mgr != nil {
+					if grp := st.mgr.GroupByID(groupID); grp != nil && !a.isBotGroupActive(grp) {
+						a.drainBotGroupQueue(groupID)
+					}
+				}
+			}
+			continue
+		}
+		if len(st.queues[dk]) == 0 || a.isBotRunActive(dk) {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(dk, fmt.Sprintf("%d:", botViewChat)); ok {
+			if botID, chatID, ok := strings.Cut(rest, ":"); ok {
+				a.drainBotChatQueue(botID, chatID)
+			}
+		} else if wkID, ok := strings.CutPrefix(dk, fmt.Sprintf("%d:", botViewWorker)); ok {
+			if st.mgr != nil {
+				for _, b := range st.mgr.Bots() {
+					for _, w := range b.Workers {
+						if w.ID == wkID {
+							a.drainBotWorkerQueue(b.ID, wkID)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 func (a *App) isBotRunActive(key string) bool {
 	if a.bots == nil {
 		return false
 	}
-	return a.bots.runs.isRunning(key)
+	if a.bots.runs.isRunning(key) {
+		return true
+	}
+	return a.isResidentBotRunActive(key)
 }
 
 func (a *App) cancelBotRun(key string) {
@@ -173,6 +357,15 @@ func (a *App) cancelBotRun(key string) {
 	}
 	if a.bots.runs.cancel(key) {
 		a.markBots()
+		return
+	}
+	if resKey, ok := a.bots.residentRuns[key]; ok && a.resident != nil && a.resident.client != nil {
+		client := a.resident.client
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = client.CancelBotRun(ctx, resKey)
+		}()
 	}
 }
 
@@ -262,7 +455,7 @@ func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool, 
 	sb.WriteString(`
 <cove_bot_cli>
 You have the local ` + "`cove`" + ` CLI available in your shell (pre-configured for this bot via COVE_BOT_ID / COVE_BOT_API).
-Use these commands whenever the owner asks to create/manage schedules, event triggers, reminders, memory, decision cards, worktree tasks, MCP tools, or collaborating bots—never hand-edit automations.json or MEMORY.md:
+Use these commands whenever the owner asks to create/manage schedules, event triggers, reminders, memory, decision cards, worktree tasks, MCP tools, or collaborating bots—never hand-edit automations.json, connectors.json, or MEMORY.md:
 - Recurring schedule: cove automations create --name "<title>" --trigger "daily|weekdays|weekly|hourly|<5-field cron>" [--time HH:MM] [--day 0-6] [--precheck "<shell cmd>"] [--silent] --prompt "<task>"
 - One-shot reminder: cove automations create --name "<title>" --once --by "+10m|<RFC3339|YYYY-MM-DD HH:MM>" [--silent] --prompt "<task>"
 - Local event trigger: cove automations create --name "<title>" --on "github.review_requested|github.ci_failed|linear.assigned" [--filter "owner/repo"] [--silent] --prompt "<task>"
@@ -270,7 +463,7 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 - Memory: cove bot memory add --fact "<fact>" | list | forget --fact "<words>"
 - Needs-you card: cove bot item create --title "<question>" [--detail "<context>"] [--options "Approve,Deny"] | list | reassign --id <id> --to <bot-slug|me>
 - Isolated git worktree worker: cove bot worker create [--repo <repo>] --prompt "<coding task>" | list
-- Connectors & MCP tools: cove bot connectors | cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason "..."] (propose an inline Connect card in chat whenever the owner needs an unconnected service) | cove bot tools list | add --url "https://..." [--name "<name>"] | add --command "<cmd>" [--args "<args>"] [--name "<name>"] | rm --kind <kind>
+- Connectors & MCP tools: cove bot connectors | cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason "..."] (propose an inline Connect card in chat whenever the owner needs an unconnected service) | cove bot tools list | add --url "https://..." [--name "<name>"] | add --command "<cmd>" [--args "<args>"] [--name "<name>"] | rm --kind <kind> (MCP updates take effect automatically on the next turn without restarting the bot or resetting the session)
 - Collaborate with other bots: cove bot list | cove bot ask --to <bot-slug> --prompt "<question>" | cove bot create --offer --name "<name>" --purpose "<purpose>" [--template <id>] [--provider <claude|codex|...>]
 </cove_bot_cli>
 `)
@@ -302,6 +495,8 @@ func (a *App) runBotStream(
 	st := a.ensureBotsState()
 	runID := st.runs.set(runKey, cancel)
 	questions := &botQuestions{}
+	// Locale reads register MyGo dependencies, so capture it before leaving the UI thread.
+	locale := a.lang()
 	a.markBots()
 
 	go func() {
@@ -349,12 +544,23 @@ func (a *App) runBotStream(
 		}()
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
+		var lastPersist time.Time
+		const streamPersistInterval = 350 * time.Millisecond
+		// Periodically flush Desktop-owned streaming progress to disk so Resident
+		// pushes live text, thinking, and tool calls to mobile clients over SSE.
+		shouldPersistStream := func() bool {
+			if lastPersist.IsZero() || time.Since(lastPersist) >= streamPersistInterval {
+				lastPersist = time.Now()
+				return true
+			}
+			return false
+		}
 		// Resolve Keychain secrets, OAuth refreshes, ControlEnv, and workdir off the
 		// UI thread so slow MCP auth never stalls typing or submitting messages.
 		if prepare != nil {
 			prepare(ctx, &req)
 			if ctx.Err() != nil {
-				stoppedTxt := a.t("bots.runStopped")
+				stoppedTxt := i18n.T(locale, "bots.runStopped")
 				elapsedMS := time.Since(startedAt).Milliseconds()
 				onUpdate(func(m *bots.BotMessage) {
 					m.Streaming = false
@@ -414,7 +620,7 @@ func (a *App) runBotStream(
 					return
 				}
 				// Interactive approval: surface a structured Needs-You card in the Bot chat/inbox.
-				a.handleBotStreamApproval(req.ThreadID, ev, func(allow bool) {
+				a.handleBotStreamApproval(req.ThreadID, locale, ev, func(allow bool) {
 					go func(id string, ok bool) {
 						<-handleReady
 						if handleRef != nil {
@@ -447,7 +653,7 @@ func (a *App) runBotStream(
 				}
 			case agent.EventThinking:
 				if thinkBuf.Apply(ev) {
-					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, false)
+					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, shouldPersistStream())
 				}
 			case agent.EventText:
 				if ev.Text == "" && !ev.ReplaceBlock {
@@ -460,11 +666,12 @@ func (a *App) runBotStream(
 					if streamTracker.ApplyText(m, ev) {
 						textLen = len(m.Text)
 					}
-				}, false)
+				}, shouldPersistStream())
 			case agent.EventToolStart:
+				lastPersist = time.Now()
 				onUpdate(func(m *bots.BotMessage) {
 					streamTracker.ApplyToolStart(m, ev, true, formatBotToolDisplay)
-				}, false)
+				}, true)
 			case agent.EventToolUpdate:
 				// ACP providers like OpenCode emit initial tool_call with empty
 				// rawInput ("Command") and supply the actual command later on
@@ -474,32 +681,33 @@ func (a *App) runBotStream(
 					ev.ToolAction != "" || strings.TrimSpace(ev.ToolTarget) != "" || strings.TrimSpace(ev.ToolSummary) != "" {
 					onUpdate(func(m *bots.BotMessage) {
 						m.ApplyToolUpdate(ev, true, formatBotToolDisplay)
-					}, false)
+					}, shouldPersistStream())
 				}
 			case agent.EventToolEnd:
+				lastPersist = time.Now()
 				onUpdate(func(m *bots.BotMessage) {
 					m.ApplyToolEnd(ev, true, formatBotToolDisplay)
-				}, false)
+				}, true)
 			case agent.EventToolDiscard:
 				onUpdate(func(m *bots.BotMessage) {
 					m.DiscardTool(ev.ToolID)
-				}, false)
+				}, shouldPersistStream())
 			case agent.EventStatus:
 				label := strings.TrimSpace(ev.Text)
 				if ev.StatusKey != "" {
-					label = strings.TrimSpace(a.tf(ev.StatusKey, ev.StatusArgs))
+					label = strings.TrimSpace(i18n.Tf(locale, ev.StatusKey, ev.StatusArgs))
 				}
 				if label != "" {
 					lastStatus = label
 					// Surface status notices when no assistant text has arrived yet
 					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
 					if textLen == 0 && !failed {
-						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, shouldPersistStream())
 					}
 				}
 			case agent.EventGoalFallback:
 				failed = true
-				fallback := a.t("goal.tuiOnly")
+				fallback := i18n.T(locale, "goal.tuiOnly")
 				onUpdate(func(m *bots.BotMessage) {
 					m.Failed = true
 					m.Text = fallback
@@ -528,7 +736,7 @@ func (a *App) runBotStream(
 				// auto-distill scheduling once per turn so the second event
 				// never triggers a redundant distillation pass.
 				finishOnce.Do(func() {
-					emptyTxt := a.t("bots.runEmptyOutput")
+					emptyTxt := i18n.T(locale, "bots.runEmptyOutput")
 					elapsedMS := time.Since(startedAt).Milliseconds()
 					var finalBotID, finalText string
 					onUpdate(func(m *bots.BotMessage) {
@@ -565,7 +773,7 @@ func (a *App) runBotStream(
 		})
 		if startErr != nil {
 			close(handleReady)
-			failTxt := a.tf("bots.runStartFailed", map[string]any{"provider": string(req.Provider), "err": startErr.Error()})
+			failTxt := i18n.Tf(locale, "bots.runStartFailed", map[string]any{"provider": string(req.Provider), "err": startErr.Error()})
 			onUpdate(func(m *bots.BotMessage) {
 				m.Streaming = false
 				m.Failed = true
@@ -588,7 +796,7 @@ func (a *App) runBotStream(
 		done := finished
 		textMu.Unlock()
 		if !done {
-			stoppedTxt := a.t("bots.runStopped")
+			stoppedTxt := i18n.T(locale, "bots.runStopped")
 			elapsedMS := time.Since(startedAt).Milliseconds()
 			onUpdate(func(m *bots.BotMessage) {
 				m.Streaming = false
@@ -617,18 +825,30 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		chatID = b.Chats[0].ID
 	}
 
+	user, err := mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
+		Kind:        "user",
+		Sender:      "Owner · Cove",
+		Text:        userText,
+		Attachments: botAttachmentPaths(atts),
+	})
+	if err == nil {
+		a.markOutgoingBubble(user.ID)
+		a.runBotChatReply(b, chatID, userText, atts, "")
+	}
+}
+
+func botAttachmentPaths(atts []Attachment) []string {
 	attPaths := make([]string, 0, len(atts))
 	for _, att := range atts {
 		if strings.TrimSpace(att.Path) != "" {
 			attPaths = append(attPaths, att.Path)
 		}
 	}
-	_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:        "user",
-		Sender:      "Owner · Cove",
-		Text:        userText,
-		Attachments: attPaths,
-	})
+	return attPaths
+}
+
+func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attachment, history string) {
+	mgr := a.ensureBotsManager()
 
 	// Headless tests run with Runner == nil; keep deterministic synthetic replies there.
 	if a.Runner == nil {
@@ -661,12 +881,16 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		return
 	}
 
-	sessionID := ""
+	sessionID, generation := "", ""
 	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			generation = ch.SessionCacheGeneration
 			handover = ch.HandoverSummary
+			if history != "" {
+				handover = strings.TrimSpace(handover + "\n" + history)
+			}
 			break
 		}
 	}
@@ -686,18 +910,20 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		model = a.DefaultModels[Provider(prov)]
 	}
 	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
+	locale := a.lang()
 	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == "", handover),
-		SessionID:    sessionID,
-		Images:       imgPaths,
-		Files:        filePaths,
-		Model:        model,
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot::" + b.ID + "::" + chatID,
+		Provider:               prov,
+		WorktreePath:           workDir,
+		Prompt:                 buildBotTurnPrompt(b, locale, promptWithFiles, sessionID == "", handover),
+		SessionID:              sessionID,
+		SessionCacheGeneration: generation,
+		Images:                 imgPaths,
+		Files:                  filePaths,
+		Model:                  model,
+		Effort:                 strings.TrimSpace(b.Effort),
+		ServiceTier:            strings.TrimSpace(b.ServiceTier),
+		Mode:                   bots.ParsePermissionMode(prov, b.PermissionMode),
+		ThreadID:               "bot::" + b.ID + "::" + chatID,
 	}
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
@@ -713,6 +939,13 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
 			r.Environment = mgr.ControlEnv(botID, chatID, nil)
+			if r.SessionID == "" {
+				// Rebuild Turn-1 prompt after ResolveMCPServersContext synced disk
+				// sidecars so fresh SOUL.md, MEMORY.md, and CLI connectors take effect.
+				if fresh := mgr.BotByID(botID); fresh != nil {
+					r.Prompt = buildBotTurnPrompt(fresh, locale, promptWithFiles, true, handover)
+				}
+			}
 		},
 		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
 		func(sid, answer string) {
@@ -735,15 +968,21 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 }
 
 func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
+	a.startBotWorkerTurnWithAttachments(b, workerID, userText, nil)
+}
+
+func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText string, atts []Attachment) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil || b == nil {
 		return
 	}
-	_, _ = mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:   "user",
-		Sender: "Owner · Step in",
-		Text:   userText,
+	user, _ := mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
+		Kind:        "user",
+		Sender:      "Owner · Step in",
+		Text:        userText,
+		Attachments: botAttachmentPaths(atts),
 	})
+	a.markOutgoingBubble(user.ID)
 	if a.Runner == nil {
 		_, _ = mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
 			Kind:  "assistant",
@@ -782,11 +1021,14 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 	if model == "" && a.DefaultModels != nil {
 		model = a.DefaultModels[Provider(prov)]
 	}
+	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
 	req := agent.RunRequest{
 		Provider:     prov,
 		WorktreePath: workDir,
-		Prompt:       userText,
+		Prompt:       promptWithFiles,
 		SessionID:    wk.SessionID,
+		Images:       imgPaths,
+		Files:        filePaths,
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
@@ -830,31 +1072,42 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 }
 
 func (a *App) startBotGroupTurn(groupID, userText string) {
+	a.startBotGroupTurnWithAttachments(groupID, userText, nil)
+}
+
+func (a *App) startBotGroupTurnWithAttachments(groupID, userText string, atts []Attachment) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
 		return
 	}
+	attPaths := botAttachmentPaths(atts)
 	if a.Runner == nil {
-		_, _ = mgr.RouteGroupMessage(groupID, "Owner", userText)
+		_, _ = mgr.RouteGroupMessageWithAttachments(groupID, "Owner", userText, attPaths)
 		a.markBots()
 		return
 	}
 
-	_, _ = mgr.AppendGroupMessage(groupID, bots.BotMessage{
-		Kind:   "user",
-		Sender: "Owner",
-		Text:   userText,
+	user, _ := mgr.AppendGroupMessage(groupID, bots.BotMessage{
+		Kind:        "user",
+		Sender:      "Owner",
+		Text:        userText,
+		Attachments: attPaths,
 	})
+	a.markOutgoingBubble(user.ID)
 	// Only mentions in the reply should address group members.
 	_, reply := splitQuote(userText)
 	responders := mgr.ResolveGroupResponders(groupID, reply)
 	for _, b := range responders {
-		a.startBotGroupReply(mgr, groupID, b, userText, "")
+		a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, "", atts)
 	}
 	a.markBots()
 }
 
 func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string) {
+	a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, sessionID, nil)
+}
+
+func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string, atts []Attachment) {
 	msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
 		Kind:      "assistant",
 		BotID:     b.ID,
@@ -869,11 +1122,14 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 	if model == "" && a.DefaultModels != nil {
 		model = a.DefaultModels[Provider(prov)]
 	}
+	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
 	req := agent.RunRequest{
 		Provider:     prov,
 		WorktreePath: workDir,
-		Prompt:       buildBotTurnPrompt(b, a.lang(), userText, sessionID == ""),
+		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == ""),
 		SessionID:    sessionID,
+		Images:       imgPaths,
+		Files:        filePaths,
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
@@ -901,7 +1157,8 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 				return
 			}
 			// A question in a group belongs to the speaking bot, even when its answer mentions another member.
-			if _, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
+			if user, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
+				a.markOutgoingBubble(user.ID)
 				a.startBotGroupReply(mgr, groupID, current, answer, sid)
 			}
 		},
@@ -1206,7 +1463,7 @@ func appendBotApprovalMessage(mgr *bots.Manager, b *bots.Bot, groupID, chatID, t
 
 // handleBotStreamApproval bridges a bidirectional CLI EventApproval (Claude
 // stream-json / Codex app-server) into a Needs-You BotItem approval card.
-func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve func(bool)) {
+func (a *App) handleBotStreamApproval(threadID, locale string, ev agent.Event, resolve func(bool)) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
 		resolve(false)
@@ -1247,7 +1504,7 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Tool approval")
 	streamKey := "stream:" + ev.ApprovalID
 	a.ensureBotsState().runs.setApproval(streamKey, resolve)
-	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
+	promptTitle := i18n.Tf(locale, "bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
 		Title:          promptTitle,
@@ -1256,7 +1513,7 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 		HookApprovalID: streamKey,
 		ChatID:         chatID,
 		WorkerID:       workerID,
-		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
+		Suggestions:    []string{i18n.T(locale, "bots.hook.allow"), i18n.T(locale, "bots.hook.deny")},
 	})
 	if err != nil {
 		a.ensureBotsState().runs.resolveApproval(streamKey, false)
@@ -1342,12 +1599,20 @@ func isBotItemDenied(choice string, extraDenyLabels ...string) bool {
 		}
 	}
 	lower := strings.ToLower(trimmed)
-	return strings.Contains(lower, "deny") ||
-		strings.Contains(lower, "decline") ||
-		strings.Contains(lower, "reject") ||
-		strings.Contains(lower, "cancel") ||
-		strings.Contains(lower, "拒绝") ||
-		strings.Contains(lower, "取消")
+	for _, kw := range []string{
+		"deny", "decline", "reject", "cancel",
+		"拒绝", "拒絕", "取消", "暂缓", "暫緩",
+		"拒否", "キャンセル",
+		"거부", "취소",
+		"ablehnen", "abbrechen",
+		"refuser", "annuler",
+		"denegar", "rechazar", "cancelar",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
@@ -1382,7 +1647,12 @@ func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 
 	// 1. Unblock any waiting CLI PreToolUse hook, bidirectional stream EventApproval,
 	// or a Resident-owned approval whose callback lives in the background daemon.
-	allow := !isBotItemDenied(choice, a.t("bots.hook.deny"), a.t("bots.actionDeny"))
+	// Approval cards retain their original [allow, deny] labels across locale changes.
+	var cardDeny string
+	if it.Kind == bots.ItemKindApproval && it.HookApprovalID != "" && len(it.Suggestions) == 2 {
+		cardDeny = it.Suggestions[1]
+	}
+	allow := !isBotItemDenied(choice, cardDeny, a.t("bots.hook.deny"), a.t("bots.actionDeny"))
 	if !a.resolveLocalBotApproval(it.HookApprovalID, allow) && a.resident != nil && a.resident.client != nil {
 		client := a.resident.client
 		botID, itemID := b.ID, it.ID

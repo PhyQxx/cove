@@ -76,6 +76,8 @@ type App struct {
 	LangPicker        LangPickerState
 	FontPicker        FontPickerState
 
+	analytics analyticsState
+
 	// Online software updater state, version metadata, and test hooks.
 	AppVersion              string
 	Updater                 *updater.Client
@@ -164,6 +166,7 @@ type App struct {
 	HideHookOutput    bool
 	BackgroundRuns    bool
 	PreventSleep      bool
+	InputPredictions  bool
 	MobileSyncEnabled bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
@@ -263,6 +266,7 @@ type App struct {
 
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast    string
+	pendingBubbles  map[string]bool
 	lastLocale      string
 	pendingTabDrop  *tabDropAction
 	chatAreaBounds  ui.Rect
@@ -286,14 +290,16 @@ type App struct {
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
-	openTerminal          func(dir string, env []string) (*terminal.Terminal, error)
-	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
-	history               historyImport
-	historyChecked        map[string]bool
-	listSessions          func(context.Context, agent.Provider) ([]agent.LocalSession, error)
-	pickHistoryDir        func(string) string
-	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
-	onDiffRefreshDone     func()
+	openTerminal           func(dir string, env []string) (*terminal.Terminal, error)
+	openAgentTerminal      func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	history                historyImport
+	historyChecked         map[string]bool
+	listSessions           func(context.Context, agent.Provider) ([]agent.LocalSession, error)
+	listSchedules          func(context.Context, agent.Provider, string) ([]agent.Schedule, error)
+	deleteOpenCodeSchedule func(context.Context, string, string) error
+	pickHistoryDir         func(string) string
+	loadSessionTranscript  func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	onDiffRefreshDone      func()
 }
 
 // NewApp initializes Cove with Arc UI Pro sample worktree data and two open
@@ -428,6 +434,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.SkippedVersion = p.SkippedVersion
 	a.BackgroundRuns = p.BackgroundRuns == nil || *p.BackgroundRuns
 	a.setPreventSleep(p.PreventSleep)
+	a.InputPredictions = p.InputPredictions
+	a.analytics.disabled = p.DisableAnalytics
+	a.syncAnalytics()
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if norm, err := remote.NormalizeCustomEndpointURL(p.CustomSyncURL); err == nil {
@@ -744,6 +753,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ModelLabel:   lbl,
 				ImportedDir:  st.ImportedDir,
 				SessionID:    st.SessionID,
+				analyticsDay: st.AnalyticsDay,
 				goal:         (*agent.Goal)(st.Goal),
 				Unread:       st.Unread,
 				TaskDone:     st.TaskDone,
@@ -1347,6 +1357,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ModelLabel:   th.ModelLabel,
 			ImportedDir:  th.ImportedDir,
 			SessionID:    th.SessionID,
+			AnalyticsDay: th.analyticsDay,
 			TUIStartedAt: tuiStartedAt,
 			Goal:         (*config.SavedGoal)(th.goal),
 			Queue:        saveQueue(th.Queue),
@@ -1439,6 +1450,8 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		SkippedVersion:              a.SkippedVersion,
 		BackgroundRuns:              &backgroundRuns,
 		PreventSleep:                a.PreventSleep,
+		InputPredictions:            a.InputPredictions,
+		DisableAnalytics:            a.analytics.disabled,
 		MobileSyncEnabled:           &mobileSyncOn,
 		MobileSyncNetwork:           a.MobileSyncNetwork,
 		CustomSyncURL:               strings.TrimSpace(a.CustomSyncURL),
@@ -1758,6 +1771,7 @@ func (a *App) ToggleTerminalTray() {
 			tab.ShowTray = !tab.ShowTray
 			tab.ensureShowTraySig().Set(tab.ShowTray)
 			if tab.ShowTray {
+				a.track("terminal_opened")
 				if rw := a.remoteSessionForTab(tab); rw != nil {
 					rw.ensureTerminal(tab.ThreadID, "shell", false)
 				}
@@ -2014,6 +2028,7 @@ func (a *App) Close() {
 }
 
 func (a *App) closeLocked() {
+	a.analytics.stop()
 	var tuiThreads []*Thread
 	var tuiReleases []<-chan struct{}
 	for _, t := range a.Threads {
@@ -2326,7 +2341,11 @@ func (a *App) View() {
 			return
 		}
 		if a.activePage != "" {
-			if a.activePage == "bots" && a.closeBotsTransientMenus() {
+			if a.activePage == "bots" {
+				if !a.closeBotsTransientMenus() && a.bots != nil && a.bots.edit != nil {
+					a.bots.cancelEdit()
+					a.markBots()
+				}
 				return
 			}
 			if a.activePage == "inbox" && a.inboxQuery != nil && strings.TrimSpace(a.inboxQuery.Peek()) != "" {
@@ -2770,6 +2789,9 @@ func (a *App) navForward() {
 
 func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	tab.ShowTray = !tab.ShowTray
+	if tab.ShowTray {
+		a.track("terminal_opened")
+	}
 	if !tab.ShowTray || tab.ThreadID == "" {
 		return
 	}
@@ -3121,17 +3143,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 		if a.threadByID(t.ID) != t {
 			return
 		}
-		id := prompt.ID
-		if id == "" {
-			id = a.nextID("msg-u")
-		}
-		userMessage := &Message{
-			ID:          id,
-			IsUser:      true,
-			CreatedAt:   time.Now(),
-			Text:        displayText,
-			Attachments: atts,
-		}
+		userMessage := a.outgoingMessage(prompt.ID, displayText, atts)
 		if t.RunHandle == expectedHandle {
 			if t.runningMessage != nil {
 				liveMsg = t.runningMessage
@@ -3269,16 +3281,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		}
 	}
 
-	if msg.ID == "" {
-		msg.ID = a.nextID("msg-u")
-	}
-	user := &Message{
-		ID:          msg.ID,
-		IsUser:      true,
-		CreatedAt:   time.Now(),
-		Text:        displayText,
-		Attachments: atts,
-	}
+	user := a.outgoingMessage(msg.ID, displayText, atts)
 	if h := msg.handoff; h != nil {
 		// Retries reuse the generated caption but must not repeat the switch marker.
 		user.autoHandoff = h.autoNote
@@ -3537,7 +3540,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:     "0m 00s",
 			IsDemo:      isDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3622,7 +3625,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       repo.IsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3704,7 +3707,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       tab.TargetIsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3761,7 +3764,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       false,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3799,7 +3802,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
 		},
 		Messages: []*Message{
-			{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+			a.outgoingMessage("", prompt, atts),
 			{
 				ID:           a.nextID("msg-a"),
 				CreatedAt:    time.Now(),

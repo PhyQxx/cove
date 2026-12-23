@@ -74,23 +74,16 @@ func (a *App) moveBotQueuedMessage(key string, from, to int) {
 func (a *App) editBotQueuedMessage(key string, idx int, restoreAttachments bool) {
 	st := a.ensureBotsState()
 	q := st.queues[key]
-	if idx < 0 || idx >= len(q) {
+	if st.edit != nil || idx < 0 || idx >= len(q) {
 		return
 	}
 	qm := q[idx]
-	q = slices.Delete(q, idx, idx+1)
-	if len(q) == 0 {
-		delete(st.queues, key)
-	} else {
-		st.queues[key] = q
-	}
-	qte, body := splitQuote(qm.Text)
-	st.quote.signal().Set(qte)
-	st.composerDraft.Set(body)
+	a.removeBotQueuedMessage(key, idx)
+	var atts []Attachment
 	if restoreAttachments {
-		st.composerAttachments = cloneAttachments(qm.Attachments)
+		atts = cloneAttachments(qm.Attachments)
 	}
-	a.markBots()
+	a.startBotEdit(&botMessageEdit{queueKey: key, queueIndex: idx, queued: qm}, qm.Text, atts)
 }
 
 func (a *App) removeBotQueuedMessage(key string, idx int) {
@@ -153,7 +146,11 @@ func (a *App) cancelBotGroupRuns(g *bots.BotGroup) bool {
 	}
 	cancelled := false
 	for _, mid := range g.MemberBotIDs {
-		if a.bots != nil && a.bots.runs.cancel(a.botRunKey(botViewGroup, g.ID+":"+mid)) {
+		key := a.botRunKey(botViewGroup, g.ID+":"+mid)
+		if a.bots != nil && a.bots.runs.cancel(key) {
+			cancelled = true
+		} else if a.isResidentBotRunActive(key) {
+			a.cancelBotRun(key)
 			cancelled = true
 		}
 	}
@@ -165,6 +162,10 @@ func (a *App) cancelBotGroupRuns(g *bots.BotGroup) bool {
 
 func (a *App) steerBotChatPrompt(botID, chatID string) {
 	st := a.ensureBotsState()
+	if st.edit != nil && st.edit.queueKey == "" {
+		a.sendBotChatPrompt(botID, chatID)
+		return
+	}
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
 		return
@@ -260,7 +261,8 @@ func (a *App) steerBotWorkerPrompt(botID, workerID string) {
 		return
 	}
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	if txt == "" {
+	atts := cloneAttachments(st.composerAttachments)
+	if txt == "" && len(atts) == 0 {
 		return
 	}
 	txt = st.quote.take(txt)
@@ -275,7 +277,7 @@ func (a *App) steerBotWorkerPrompt(botID, workerID string) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, txt)
+	a.startBotWorkerTurnWithAttachments(b, workerID, txt, atts)
 }
 
 func (a *App) steerBotWorkerQueuedMessage(botID, workerID string, idx int) {
@@ -300,7 +302,7 @@ func (a *App) steerBotWorkerQueuedMessage(botID, workerID string, idx int) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, qm.Text)
+	a.startBotWorkerTurnWithAttachments(b, workerID, qm.Text, qm.Attachments)
 }
 
 func (a *App) drainBotWorkerQueue(botID, workerID string) {
@@ -332,7 +334,7 @@ func (a *App) drainBotWorkerQueue(botID, workerID string) {
 		return
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, next.Text)
+	a.startBotWorkerTurnWithAttachments(b, workerID, next.Text, next.Attachments)
 }
 
 func (a *App) steerBotGroupPrompt(groupID string) {
@@ -342,7 +344,8 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 		return
 	}
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	if txt == "" {
+	atts := cloneAttachments(st.composerAttachments)
+	if txt == "" && len(atts) == 0 {
 		return
 	}
 	txt = st.quote.take(txt)
@@ -355,7 +358,7 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, txt)
+	a.startBotGroupTurnWithAttachments(groupID, txt, atts)
 }
 
 func (a *App) steerBotGroupQueuedMessage(groupID string, idx int) {
@@ -379,7 +382,7 @@ func (a *App) steerBotGroupQueuedMessage(groupID string, idx int) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, qm.Text)
+	a.startBotGroupTurnWithAttachments(groupID, qm.Text, qm.Attachments)
 }
 
 func (a *App) drainBotGroupQueue(groupID string) {
@@ -401,7 +404,7 @@ func (a *App) drainBotGroupQueue(groupID string) {
 		return
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, next.Text)
+	a.startBotGroupTurnWithAttachments(groupID, next.Text, next.Attachments)
 }
 
 func (a *App) renderBotComposerCTA(
@@ -450,6 +453,12 @@ func (a *App) renderBotQueueStrip(
 	onClear func(),
 	onMove func(from, to int),
 ) {
+	if edit := a.bots.edit; edit != nil {
+		onEdit = nil
+		if edit.queueKey == queueKey {
+			a.renderMessageEditBanner(pal, queueKey, a.t("chat.queueEdit"), func() { a.bots.cancelEdit(); a.markBots() })
+		}
+	}
 	queue := a.botQueue(queueKey)
 	if len(queue) == 0 {
 		return

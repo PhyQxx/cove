@@ -630,9 +630,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	}
 
 	// Switch Theme to Dark right inside Appearance section (shown below General).
-	if err := tester.Click("Dark"); err != nil {
-		t.Fatalf("click Dark theme segment: %v", err)
-	}
+	clickInSettings(t, tester, "Dark")
 	if app.ThemeMode != 2 {
 		t.Fatalf("expected ThemeMode 2 (Dark), got %d", app.ThemeMode)
 	}
@@ -666,9 +664,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err := tester.Click("General"); err != nil {
 		t.Fatalf("click General nav: %v", err)
 	}
-	if err := tester.Click("Language System (English)"); err != nil {
-		t.Fatalf("open Settings language dropdown: %v", err)
-	}
+	clickInSettings(t, tester, "Language System (English)")
 	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-settings-lang-picker.png"), tester.Image())
@@ -676,9 +672,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err := tester.Click("简体中文"); err != nil {
 		t.Fatalf("click 简体中文 option: %v", err)
 	}
-	if err := tester.Click("浅色"); err != nil {
-		t.Fatalf("click 浅色 to re-render: %v", err)
-	}
+	clickInSettings(t, tester, "浅色")
 	if app.ThemeMode != 1 {
 		t.Fatalf("expected ThemeMode 1 (Light) after clicking 浅色, got %d", app.ThemeMode)
 	}
@@ -4690,6 +4684,22 @@ func TestZCodePickerDistinguishesPlanAndAPIKey(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("unmatched qualified fallback and case-insensitive source dedup", func(t *testing.T) {
+		app, _ := newHeadlessApp(false, "en")
+		if got := app.composerModelLabel(ProviderZCode, "account:bigmodel-individual-coding-plan::GLM-5.4", "", false); got != "GLM-5.4" {
+			t.Fatalf("unmatched composerModelLabel = %q, want %q", got, "GLM-5.4")
+		}
+		lbl, src := app.modelChoiceLabel(agent.ModelChoice{
+			ID:             "GLM::GLM-5.4",
+			Label:          "GLM-5.4",
+			SourceLabelKey: "model.zcode.apiKey",
+			SourceName:     "BigModel api key",
+		})
+		if lbl != "GLM-5.4 · BigModel api key" || src != "BigModel api key" {
+			t.Fatalf("modelChoiceLabel = (%q, %q), want case-insensitive source dedup", lbl, src)
+		}
+	})
 }
 
 func TestZCodeModelPickerModeAndHandoff(t *testing.T) {

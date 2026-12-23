@@ -298,6 +298,17 @@ func renderSettingsSectionHeader(pal components.Palette, title, subtitle string)
 	})
 }
 
+func (a *App) renderAnalyticsSetting(pal components.Palette) {
+	title := a.t("settings.general.analytics")
+	components.SettingRow(pal, title, a.t("settings.general.analyticsDesc"), func() {
+		components.Switch(pal, "set-analytics", a.sig.analyticsOn, title, func(on bool) {
+			a.analytics.disabled = !on
+			a.syncAnalytics()
+			a.savePreferences()
+		})
+	})
+}
+
 func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	c := ui.Current()
 	nameTitle, nameDesc := a.t("settings.general.workspaceName"), a.t("settings.general.workspaceNameDesc")
@@ -315,10 +326,11 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showSleep := matchesQuery(q, sleepTitle, sleepDesc, "sleep", "awake")
+	showAnalytics := a.analytics.endpoint != "" && matchesQuery(q, a.t("settings.general.analytics"), a.t("settings.general.analyticsDesc"), "privacy")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showAnalytics && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -402,6 +414,10 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					a.savePreferences()
 				})
 			})
+		}
+
+		if showAnalytics {
+			a.renderAnalyticsSetting(pal)
 		}
 
 		if showUpd {
@@ -1827,15 +1843,31 @@ func (a *App) claudeHookSnippet() string {
 }
 
 func (a *App) renderSettingsChat(pal components.Palette, q string) bool {
+	predTitle, predDesc := a.t("settings.chat.predictions"), a.t("settings.chat.predictionsDesc")
 	shT, shD := a.t("settings.chat.showHookOutput"), a.t("settings.chat.showHookOutputDesc")
 
+	showPredictions := matchesQuery(q, predTitle, predDesc, "predictions", a.t("settings.nav.chat"))
 	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat", "reply", "钩子", "输出", "对话")
-	if !sSh {
+	if !showPredictions && !sSh {
 		return false
 	}
 
 	ui.Column().Key("sec-chat").Style(s.Width(s.Fill)).Children(func() {
 		renderSettingsSectionHeader(pal, a.t("settings.nav.chat"), a.t("settings.chat.subtitle"))
+
+		if showPredictions {
+			components.SettingRow(pal, predTitle, predDesc, func() {
+				components.Switch(pal, "set-predictions", a.sig.inputPredictions, predTitle, func(on bool) {
+					a.InputPredictions = on
+					if !on {
+						for _, th := range a.Threads {
+							th.stopPrediction()
+						}
+					}
+					a.savePreferences()
+				})
+			})
+		}
 
 		if sSh {
 			components.SettingRow(pal, shT, shD, func() {

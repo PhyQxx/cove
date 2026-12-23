@@ -386,6 +386,7 @@ type Message struct {
 	usageInherited     bool
 	Usage              *MessageUsage
 	Suggestions        []string
+	prediction         string
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	CI                 []config.SavedCI
@@ -434,7 +435,7 @@ func (m *Message) syncSignals() {
 
 func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool) string {
 	if m == nil {
-		return formatMarkdownLinks(raw, worktreePath, streaming)
+		return formatAssistantMarkdown(raw, worktreePath, streaming)
 	}
 	if m.mdDisplayIn == raw && m.mdDisplayWorktree == worktreePath && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
 		return m.mdDisplayOut
@@ -442,7 +443,7 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 	m.mdDisplayIn = raw
 	m.mdDisplayWorktree = worktreePath
 	m.mdDisplayStreaming = streaming
-	m.mdDisplayOut = formatMarkdownLinks(raw, worktreePath, streaming)
+	m.mdDisplayOut = formatAssistantMarkdown(raw, worktreePath, streaming)
 	return m.mdDisplayOut
 }
 
@@ -542,8 +543,14 @@ type Thread struct {
 	AgentTermCmd      string
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle
+	cancelPrediction  context.CancelFunc
 	runningMessage    *Message
+	finishAnalytics   func(agent.TurnOutcome)
+	analyticsDay      string
 	tasks             []agent.BackgroundTask
+	liveTimers        []agent.Schedule
+	sessionTimers     agent.TimerSource
+	scheduleRev       *ui.Signal[int]
 	statusSig         *ui.Signal[ThreadStatus]
 	turnRev           *ui.Signal[int]
 	filesRev          *ui.Signal[int]

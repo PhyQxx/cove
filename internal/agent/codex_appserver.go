@@ -11,7 +11,39 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+func codexPrediction(ctx context.Context, rpc func(context.Context, string, any) (codexRPCMessage, error), req RunRequest) string {
+	// A separate app-server keeps sampling off the chat/queue completion path.
+	// Only load the original session: a missing thread must never start a new one.
+	if req.SessionID == "" {
+		return ""
+	}
+	resume, err := rpc(ctx, "thread/resume", map[string]any{"threadId": req.SessionID, "excludeTurns": true})
+	if err != nil || resume.Error != nil {
+		return ""
+	}
+	if id, _ := extractCodexThread(resume.Result); id != req.SessionID {
+		return ""
+	}
+	const prompt = `Predict the single short follow-up the user would naturally type next. Match their language and style. Do not perform the task, call tools, suggest commands, or invent new work. Return only JSON {"suggestion":"..."}, using an empty string if there is no clear next step.`
+	resp, err := rpc(ctx, "thread/sample", map[string]any{
+		"threadId": req.SessionID, "expectedTurnId": req.SampleTurnID, "prompt": prompt,
+		"disableMcp": true, "threadSource": "composer_predictions", "turnTrigger": "composer_predictions",
+	})
+	var result struct{ Text string }
+	var prediction struct{ Suggestion string }
+	if err != nil || resp.Error != nil || json.Unmarshal(resp.Result, &result) != nil || json.Unmarshal([]byte(result.Text), &prediction) != nil {
+		return ""
+	}
+	s := strings.TrimSpace(prediction.Suggestion)
+	if utf8.RuneCountInString(s) > 240 || strings.ContainsFunc(s, unicode.IsControl) || strings.HasPrefix(s, "/") {
+		return ""
+	}
+	return s
+}
 
 func buildCodexAppServerArgs(req RunRequest) []string {
 	mcpArgs, _ := codexMCPArgsAndEnv(req.MCPServers)
@@ -215,6 +247,7 @@ func startCodexAppServerWithArgs(
 		skills           map[string]codexSkill
 		terminals        = codexTerminals{refresh: make(chan struct{}, 1)}
 		processes        = map[string]string{}
+		children         = make(codexChildren)
 		turnDone         = make(chan error, 1)
 		turnActive       atomic.Bool
 		stdoutEOF        = make(chan struct{})
@@ -1050,6 +1083,11 @@ func startCodexAppServerWithArgs(
 						mappedType = "web_search"
 					} else if it.Type == "collabAgentToolCall" {
 						mappedType = "collab_tool_call"
+						if req.MonitorTasks && completed {
+							stateMu.Lock()
+							children.observe(threadID, it.ID, it.Tool, it.Prompt, it.AgentsStates)
+							stateMu.Unlock()
+						}
 					}
 					ci := &codexItem{
 						ID:           it.ID,
@@ -1155,6 +1193,7 @@ func startCodexAppServerWithArgs(
 					doneEvent.Outcome = TurnInterrupted
 					finishTurn(nil)
 				default:
+					doneEvent.TurnID = p.Turn.ID
 					// Some Codex versions emit the same review as an assistant message before completing the turn.
 					if reviewText != "" {
 						msgMu.Lock()
@@ -1206,6 +1245,10 @@ func startCodexAppServerWithArgs(
 					return
 				}
 				hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
+				if req.SampleTurnID != "" && msg.Method != "" {
+					// A sample only consumes RPC replies, never chat events or approvals.
+					return
+				}
 				if msg.Method != "" && hasID {
 					handleServerRequest(msg.ID, msg.Method, msg.Params)
 					return
@@ -1264,8 +1307,7 @@ func startCodexAppServerWithArgs(
 			initParams := map[string]any{
 				"clientInfo": map[string]any{"name": "cove", "version": "1.0.0"},
 			}
-			if req.MonitorTasks {
-				// Codex gates both background terminal RPCs at initialization.
+			if req.MonitorTasks || req.SampleTurnID != "" {
 				initParams["capabilities"] = map[string]bool{"experimentalApi": true}
 			}
 			initResp, err := callRPC(initCtx, "initialize", initParams)
@@ -1280,6 +1322,12 @@ func startCodexAppServerWithArgs(
 				"method":  "initialized",
 			})
 			emit(Event{Kind: EventLog, Text: "codex app-server session initialized"})
+			if req.SampleTurnID != "" {
+				if text := codexPrediction(initCtx, callRPC, req); text != "" {
+					emit(Event{Kind: EventSuggestions, Suggestions: []string{text}})
+				}
+				return nil
+			}
 
 			sandbox, approvalPolicy, reviewer := codexAppServerPolicy(req.Mode)
 			threadParams := map[string]any{
@@ -1416,6 +1464,9 @@ func startCodexAppServerWithArgs(
 			}
 
 			var poll <-chan time.Time
+			var shells []BackgroundTask
+			var listFailures int
+			childFailures := make(map[string]int)
 			for {
 				select {
 				case <-goals.timeout.C:
@@ -1450,17 +1501,50 @@ func startCodexAppServerWithArgs(
 				}
 				stateMu.Lock()
 				known := maps.Clone(processes)
+				pending := maps.Clone(children)
 				stateMu.Unlock()
-				if len(known) == 0 {
-					return nil
-				}
 				// Never wait for an RPC from the stdout callback that resolves it.
-				list, ok := terminals.list(runCtx, sid, known)
-				if ok && terminals.replace(list) {
+				if len(known) > 0 {
+					if next, ok := terminals.list(runCtx, sid, known); ok {
+						shells, listFailures = next, 0
+					} else {
+						listFailures++
+						if listFailures >= 3 && len(shells) == 0 && len(pending) == 0 && !turnActive.Load() {
+							return fmt.Errorf("codex app-server: could not verify background terminals")
+						}
+					}
+				}
+				list := pending.snapshot(shells)
+				if terminals.replace(list) {
 					emit(Event{Kind: EventBackgroundTasks, Tasks: list})
 				}
+				if len(pending) > 0 && !turnActive.Load() {
+					for id, child := range pending {
+						result, done := terminals.readChild(runCtx, sid, id, child)
+						if !done && result.ToolError {
+							childFailures[id]++
+							if childFailures[id] < 3 {
+								continue
+							}
+						} else if !done {
+							delete(childFailures, id)
+							continue
+						}
+						delete(childFailures, id)
+						stateMu.Lock()
+						if children[id] == child {
+							delete(children, id)
+						}
+						stateMu.Unlock()
+						delete(pending, id)
+						emit(result)
+					}
+					if next := pending.snapshot(shells); terminals.replace(next) {
+						emit(Event{Kind: EventBackgroundTasks, Tasks: next})
+					}
+				}
 				// A failed refresh is not evidence that an observed terminal exited.
-				if !terminals.active() {
+				if !terminals.active() && listFailures == 0 {
 					if !turnActive.Load() {
 						return nil
 					}

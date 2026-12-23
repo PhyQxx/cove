@@ -396,6 +396,9 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 			transport = a.tf("bots.apps.multiMCPTarget", map[string]any{"count": len(urls)})
 		}
 		how := a.botConnectorHowToAsk(c.Kind, meta.HowToAsk)
+		if how == "" {
+			how = a.botConnectorDesc(c.Kind, meta.Desc)
+		}
 		how = strings.ReplaceAll(strings.ReplaceAll(how, "{slug}", b.Slug), "{name}", b.Name)
 		how = strings.ReplaceAll(how, "{hook_id}", c.HookID)
 		swSig := ui.NewSignal(c.Enabled)
@@ -480,22 +483,16 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 	ui.DynamicOn(st.memoryFileTab.Get, func(tab int) {
 		switch tab {
 		case botMemSoul, botMemHeartbeat:
-			key, name, draft, update := "soul-editor-", "SOUL.md", st.soulDraft, mgr.UpdateSoul
+			key, name, draft, update := "soul-editor-", "SOUL.md", &st.soulDraft, mgr.UpdateSoul
 			storedFn := func() string {
 				a.sig.botsRev.Get()
-				if cur := mgr.BotByID(botID); cur != nil {
-					return cur.Soul
-				}
-				return ""
+				return mgr.Soul(botID)
 			}
 			if tab == botMemHeartbeat {
-				key, name, draft, update = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft, mgr.UpdateHeartbeat
+				key, name, draft, update = "hb-editor-", "HEARTBEAT.md", &st.heartbeatDraft, mgr.UpdateHeartbeat
 				storedFn = func() string {
 					a.sig.botsRev.Get()
-					if cur := mgr.BotByID(botID); cur != nil {
-						return cur.Heartbeat
-					}
-					return ""
+					return mgr.Heartbeat(botID)
 				}
 			}
 			a.renderBotReactiveFile(pal, key+botID, name, draft, storedFn, func(value string, done func()) {

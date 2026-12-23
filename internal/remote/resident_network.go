@@ -25,6 +25,7 @@ type SyncSettings struct {
 
 type SyncStatus struct {
 	ConnectorStatus   map[string]string `json:",omitempty"`
+	BotActiveRuns     []string          `json:",omitempty"`
 	ServiceVersion    string
 	WorkspaceProtocol int
 	DesktopManaged    bool
@@ -133,6 +134,9 @@ func (h *resident) info(pair bool, pairScopes []string) SyncStatus {
 	if h.botsMgr != nil {
 		st.ConnectorStatus = h.botsMgr.Connectors().Status()
 	}
+	if h.botsHub != nil {
+		st.BotActiveRuns = h.botsHub.activeRunKeys()
+	}
 	if n.server != nil {
 		st.Addr = n.server.Addr
 		if pair {
@@ -177,7 +181,10 @@ func (h *resident) status(w http.ResponseWriter, _ *http.Request) {
 	h.transition.Lock()
 	defer h.transition.Unlock()
 	if h.botsMgr != nil {
-		h.botsMgr.SyncWorkspace()
+		h.botsMgr.SyncAllSidecars()
+	}
+	if h.botsHub != nil {
+		h.botsHub.drainIdleQueues()
 	}
 	writeJSON(w, http.StatusOK, h.info(false, nil))
 }

@@ -19,6 +19,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
@@ -27,6 +28,46 @@ import (
 )
 
 type syntheticRemoteRunner struct{}
+
+func TestPairingScopeRegeneratesCodeOnlyOnChange(t *testing.T) {
+	app := &App{}
+	app.DisableLiveTerminal()
+	auth, err := remote.NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.remote.auth = auth
+	// Drive rebuilds manually so a regression cannot loop until the style table fills.
+	rev := ui.NewSignal(0)
+	tester := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			rev.Get()
+			app.renderMobileSyncScopeAndDevices(components.NewPalette(false))
+		})
+	}, 900, 400)
+	for i, tc := range []struct {
+		label  string
+		scopes []string
+	}{
+		{"remote.scopePresetFull", []string{remote.ScopeWorkspace, remote.ScopeTerminal, remote.ScopeAdmin}},
+		{"remote.scopePresetTerminal", []string{remote.ScopeWorkspace, remote.ScopeTerminal}},
+		{"remote.scopePresetWorkspace", []string{remote.ScopeWorkspace}},
+	} {
+		if err := tester.Click(app.t(tc.label)); err != nil {
+			t.Fatal(err)
+		}
+		code := app.RemotePairingCode()
+		rev.Set(i + 1)
+		tester.Frame()
+		if app.RemotePairingCode() != code {
+			t.Fatalf("rebuilding %s regenerated the pairing code", tc.label)
+		}
+		dev, _, err := auth.ExchangePairingCode(code, "mock-device")
+		if err != nil || !slices.Equal(dev.Scopes, tc.scopes) {
+			t.Fatalf("%s: scopes = %v, err = %v", tc.label, dev.Scopes, err)
+		}
+	}
+}
 
 func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
 	for _, provider := range []Provider{ProviderCodex, ProviderAntigravity} {
@@ -1181,7 +1222,7 @@ func TestDesktopRemoteBotApprovalBridge(t *testing.T) {
 
 	// Direction 1: Remote -> Desktop via desktopRemoteAdapter.ResolveBotApproval.
 	desktopAllow := make(chan bool, 1)
-	a.handleBotStreamApproval("bot::"+b.ID+"::"+b.Chats[0].ID, agent.Event{
+	a.handleBotStreamApproval("bot::"+b.ID+"::"+b.Chats[0].ID, a.lang(), agent.Event{
 		Kind:             agent.EventApproval,
 		ApprovalID:       "ap-ui-1",
 		ApprovalHeadline: "Run synthetic check",

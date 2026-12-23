@@ -64,8 +64,11 @@ type Manager struct {
 	editLock          *os.File
 	readOnlyRoot      bool
 	revision          string
+	goalChangeSeq     uint64
 	reconcilePending  bool
+	sidecarsPending   bool
 	deliveries        []delivery
+	localStreams      map[string]struct{}
 	store             *Store
 	secrets           SecretStore
 	bots              []*Bot
@@ -301,9 +304,10 @@ func (m *Manager) notifyNeedsYou(bot *Bot, item BotItem) {
 }
 
 func (m *Manager) notifyChange() {
-	m.mu.RLock()
+	m.mu.Lock()
+	m.sidecarsPending = false
 	fn := m.onChange
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	if fn != nil {
 		fn()
 	}
@@ -604,6 +608,16 @@ func (m *Manager) ImportFromDir(source, dir, ownerName, provider, model string) 
 	return bot, cand, nil
 }
 
+// Soul returns the role under the same lock as background refreshes.
+func (m *Manager) Soul(botID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if bot := m.findBotLocked(botID); bot != nil {
+		return bot.Soul
+	}
+	return ""
+}
+
 // UpdateSoul saves a bot's SOUL.md atomically.
 func (m *Manager) UpdateSoul(botID, soul string) error {
 	if err := m.beginEdit(botID); err != nil {
@@ -625,6 +639,16 @@ func (m *Manager) UpdateSoul(botID, soul string) error {
 		m.notifyChange()
 	}
 	return err
+}
+
+// Heartbeat returns the checklist under the same lock as background refreshes.
+func (m *Manager) Heartbeat(botID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if bot := m.findBotLocked(botID); bot != nil {
+		return bot.Heartbeat
+	}
+	return ""
 }
 
 // UpdateHeartbeat saves a bot's HEARTBEAT.md atomically.
@@ -1416,6 +1440,8 @@ func (m *Manager) ConfigureConnectorWithEndpointSecrets(botID string, cfg Connec
 	return m.ConfigureConnector(botID, cfg, merged)
 }
 
+var ErrFeishuDocsCredentials = errors.New("Feishu Docs MCP: missing App ID or App Secret")
+
 // ConfigureConnector enables/updates a connector and stores any provided secret strictly in SecretStore.
 func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretValue string) (ConnectorConfig, error) {
 	if err := m.beginEdit(botID); err != nil {
@@ -1428,6 +1454,40 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	}
 	cfg.ID = strings.TrimSpace(cfg.ID)
 	existingIdx, prev, hasPrev := findConnectorForConfig(bot, cfg)
+	for _, meta := range ConnectorCatalog() {
+		if meta.Kind != cfg.Kind || meta.StdioCommand == "" {
+			continue
+		}
+		// Publish the same command to the CLI tool list that the agent will run.
+		cfg.Target = meta.StdioCommand
+		defaultArgs := strings.Join(meta.StdioArgs, " ")
+		rawArgs, hasArgs := cfg.Settings["args"]
+		rawArgs = strings.TrimSpace(rawArgs)
+		if !hasArgs && hasPrev {
+			// Preserve saved custom CLI flags/tools when callers toggle enabled or update app_id without passing args.
+			rawArgs = strings.TrimSpace(prev.Settings["args"])
+		}
+		if rawArgs == "" {
+			rawArgs = defaultArgs
+		}
+		settings := map[string]string{"transport": "stdio", "command": meta.StdioCommand, "args": rawArgs}
+		if cfg.Kind == ConnectorFeishuDocs {
+			appID, hasAppID := cfg.Settings["app_id"]
+			appID = strings.TrimSpace(appID)
+			if !hasAppID && hasPrev {
+				// Preserve existing app_id when callers update args (e.g. `cove bot tools add`) without re-sending credentials.
+				appID = strings.TrimSpace(prev.Settings["app_id"])
+			}
+			if appID == "" || (prev.Settings["app_id"] != appID && strings.TrimSpace(secretValue) == "") {
+				m.endEdit()
+				return ConnectorConfig{}, ErrFeishuDocsCredentials
+			}
+			settings["app_id"] = appID
+		}
+		cfg.Settings = settings
+		cfg.SecretRef = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, cfg.Kind)
+		break
+	}
 	if IsMultiInstanceConnectorKind(cfg.Kind) && cfg.ID == "" {
 		cfg.ID = newConnectorInstanceID(bot, cfg.Kind)
 	}
@@ -1474,10 +1534,14 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	} else {
 		bot.Connectors = append(bot.Connectors, cfg)
 	}
+	offersChanged := false
 	if cfg.Enabled && !liveChannel(cfg.Kind) {
-		markOfferCardsConnectedLocked(bot, cfg.Kind)
+		offersChanged = markOfferCardsConnectedLocked(bot, cfg.Kind)
 	}
-	err := m.store.SaveBot(bot)
+	err := m.store.SaveBotConnectors(bot)
+	if err == nil && offersChanged {
+		err = m.store.SaveBotChats(bot)
+	}
 	if err != nil {
 		bot.Connectors = prevConnectors
 	}
@@ -1617,6 +1681,7 @@ func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (Conne
 		SecretRef: prof.SecretRef,
 		Settings:  cloneStringMap(prof.Settings),
 	}
+	prevConnectors := slices.Clone(bot.Connectors)
 	replaced := false
 	for i := range bot.Connectors {
 		if bot.Connectors[i].Kind == kind {
@@ -1628,14 +1693,19 @@ func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (Conne
 	if !replaced {
 		bot.Connectors = append(bot.Connectors, cfg)
 	}
-	markOfferCardsConnectedLocked(bot, kind)
+	offersChanged := markOfferCardsConnectedLocked(bot, kind)
 	if m.sharedConnectors == nil {
 		m.sharedConnectors = map[ConnectorKind]SharedConnectorProfile{}
 	}
 	prof.UpdatedAt = time.Now().UTC()
 	m.sharedConnectors[kind] = prof
-	err := m.store.SaveBot(bot)
-	if err == nil {
+	err := m.store.SaveBotConnectors(bot)
+	if err == nil && offersChanged {
+		err = m.store.SaveBotChats(bot)
+	}
+	if err != nil {
+		bot.Connectors = prevConnectors
+	} else {
 		_ = m.saveRegistryLocked()
 	}
 	m.endEdit()
@@ -1797,6 +1867,7 @@ func (m *Manager) RemoveConnectorByID(botID string, kind ConnectorKind, id strin
 		return errors.New("bot not found")
 	}
 	id = strings.TrimSpace(id)
+	prevConnectors := slices.Clone(bot.Connectors)
 	bot.Connectors = slices.DeleteFunc(bot.Connectors, func(c ConnectorConfig) bool {
 		if id != "" {
 			if kind != "" && c.Kind != kind {
@@ -1806,7 +1877,10 @@ func (m *Manager) RemoveConnectorByID(botID string, kind ConnectorKind, id strin
 		}
 		return c.Kind == kind
 	})
-	err := m.store.SaveBot(bot)
+	err := m.store.SaveBotConnectors(bot)
+	if err != nil {
+		bot.Connectors = prevConnectors
+	}
 	m.endEdit()
 	if err == nil {
 		m.reconcileConnectors()
@@ -1856,6 +1930,10 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 	if ctx.Err() != nil {
 		return nil
 	}
+	// Sync peer writes and direct/sandboxed connectors.json edits right before
+	// launching a turn so MCP changes take effect immediately without restarting.
+	m.SyncWorkspace()
+	m.SyncBotSidecars(botID)
 	m.mu.RLock()
 	bot := m.findBotLocked(botID)
 	if bot == nil {
@@ -1866,18 +1944,10 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 	conns := slices.Clone(bot.Connectors)
 	m.mu.RUnlock()
 
-	defaults := map[ConnectorKind]string{}
+	catalog := map[ConnectorKind]ConnectorMeta{}
 	presetIDByURL := map[ConnectorKind]map[string]string{}
-	authHeaderByKind := map[ConnectorKind]string{}
-	authModeByKind := map[ConnectorKind]ConnectorAuthMode{}
 	for _, meta := range ConnectorCatalog() {
-		if meta.DefaultMCPURL != "" {
-			defaults[meta.Kind] = meta.DefaultMCPURL
-		}
-		if meta.AuthHeader != "" {
-			authHeaderByKind[meta.Kind] = meta.AuthHeader
-		}
-		authModeByKind[meta.Kind] = meta.AuthMode
+		catalog[meta.Kind] = meta
 		if len(meta.MCPPresets) > 0 {
 			pm := map[string]string{}
 			for _, p := range meta.MCPPresets {
@@ -1931,6 +2001,27 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		if name == "" {
 			name = string(c.Kind)
 		}
+		meta := catalog[c.Kind]
+		if meta.StdioCommand != "" {
+			args := slices.Clone(meta.StdioArgs)
+			if rawArgs := strings.TrimSpace(c.Settings["args"]); rawArgs != "" {
+				if parsed := splitCommandArgs(rawArgs); len(parsed) > 0 {
+					args = parsed
+				}
+			}
+			entry := map[string]any{"type": "stdio", "command": meta.StdioCommand, "args": args}
+			if c.Kind == ConnectorFeishuDocs {
+				secret, err := m.secrets.Get(c.SecretRef)
+				if err != nil || secret == "" || c.Settings["app_id"] == "" {
+					recordMCPWarn(name, ErrFeishuDocsCredentials.Error())
+					continue
+				}
+				entry["env"] = map[string]string{"APP_ID": c.Settings["app_id"], "APP_SECRET": secret}
+			}
+			entry["name"] = claimServerName(name)
+			servers = append(servers, entry)
+			continue
+		}
 		// CLI-mode connectors run via local shell executables (injected via FormatConnectedCLIsPrompt)
 		// and must not fall back to an unauthenticated default remote MCP URL.
 		if strings.EqualFold(strings.TrimSpace(c.Settings["transport"]), "cli") {
@@ -1967,8 +2058,8 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 			continue
 		}
 		urls := MCPURLsFromConfig(c)
-		if len(urls) == 0 && defaults[c.Kind] != "" {
-			urls = []string{defaults[c.Kind]}
+		if len(urls) == 0 && meta.DefaultMCPURL != "" {
+			urls = []string{meta.DefaultMCPURL}
 		}
 		if len(urls) == 0 {
 			continue
@@ -1979,7 +2070,7 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		var isOAuth bool
 		skipDeadOAuthServer := false
 		if c.SecretRef != "" && m.secrets != nil {
-			noAuth := c.Settings["auth"] == "none" || authModeByKind[c.Kind] == ConnectorAuthNone
+			noAuth := c.Settings["auth"] == "none" || meta.AuthMode == ConnectorAuthNone
 			rawSec, err := m.secrets.Get(c.SecretRef)
 			if err != nil {
 				if !noAuth || !errors.Is(err, os.ErrNotExist) {
@@ -2056,7 +2147,7 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		if skipDeadOAuthServer {
 			continue
 		}
-		authHeader := authHeaderByKind[c.Kind]
+		authHeader := meta.AuthHeader
 		for i, mcpURL := range urls {
 			srvName := name
 			if pid := presetIDByURL[c.Kind][mcpURL]; pid != "" {
@@ -2266,7 +2357,7 @@ func (m *Manager) RotateWebhookSecret(botID string) (string, error) {
 		return "", err
 	}
 	if needSave {
-		if err := m.store.SaveBot(bot); err != nil {
+		if err := m.store.SaveBotConnectors(bot); err != nil {
 			m.endEdit()
 			return "", err
 		}
@@ -2401,7 +2492,7 @@ func (m *Manager) DeleteAutomation(botID, autoID string) error {
 	return err
 }
 
-// SyncBotSidecars reloads automations.json, MEMORY.md, and items.json from disk
+// SyncBotSidecars reloads automations.json, items.json, SOUL.md, MEMORY.md and HEARTBEAT.md from disk
 // for botID when an external CLI or sandboxed agent wrote them directly, updating
 // in-memory state and notifying UI subscribers if anything changed.
 func (m *Manager) SyncBotSidecars(botID string) bool {
@@ -2448,6 +2539,7 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 	m.mu.Lock()
 	var notices []BotMessage
 	var home string
+	connectorsChanged := false
 	bot := m.findBotLocked(slug)
 	if bot != nil {
 		if m.syncGoalsLocked(bot) {
@@ -2459,11 +2551,15 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 			notices = m.store.syncGoalNotices(bot)
 			changed = changed || len(notices) > 0
 		}
-		if refreshed, err := m.store.refreshSidecars(bot); err == nil && refreshed {
+		if refreshed, connRefreshed, _ := m.store.refreshSidecars(bot); refreshed {
 			changed = true
+			connectorsChanged = connRefreshed
 		}
 	}
 	m.mu.Unlock()
+	if connectorsChanged {
+		m.reconcileConnectors()
+	}
 	for _, msg := range notices {
 		m.notifyDelivery(bot, home, bot.Name, msg.Text)
 	}
@@ -2877,6 +2973,19 @@ func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
 
 // AppendChatMessage persists a message onto a bot's chat lane.
 func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMessage, error) {
+	return m.writeChatMessage(botID, chatID, msg, "", "")
+}
+
+// EditLastChatMessage checks the transcript again after loading any peer writes.
+func (m *Manager) EditLastChatMessage(botID, chatID, targetID, tailID, text string, attachments []string) error {
+	if targetID == "" || tailID == "" || (strings.TrimSpace(text) == "" && len(attachments) == 0) {
+		return errors.New("invalid chat edit")
+	}
+	_, err := m.writeChatMessage(botID, chatID, BotMessage{Kind: "user", Sender: "Owner · Cove", Text: text, Attachments: attachments}, targetID, tailID)
+	return err
+}
+
+func (m *Manager) writeChatMessage(botID, chatID string, msg BotMessage, targetID, tailID string) (BotMessage, error) {
 	// Persist only chats.json (matching UpdateChatMessage) so sending messages
 	// neither rewrites 11 unrelated files on the UI thread nor clobbers
 	// sandbox-written sidecars like automations.json.
@@ -2901,12 +3010,32 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 			break
 		}
 	}
-	if idx < 0 && len(bot.Chats) > 0 {
+	if idx < 0 && targetID == "" && len(bot.Chats) > 0 {
 		idx = 0
 	}
 	if idx < 0 {
 		m.endEdit()
 		return BotMessage{}, errors.New("chat not found")
+	}
+	previous := bot.Chats[idx]
+	if targetID != "" {
+		i := previous.EditableMessageIndex()
+		msgs := previous.Messages
+		if i < 0 || msgs[i].ID != targetID || msgs[len(msgs)-1].ID != tailID {
+			m.endEdit()
+			return BotMessage{}, errors.New("chat changed during edit")
+		}
+		// Keep the old backing array intact for rollback if persistence fails.
+		bot.Chats[idx].Messages = msgs[:i:i]
+		bot.Chats[idx].SessionID = ""
+		// A warm ACP worker can keep its previous session even with an empty session ID.
+		bot.Chats[idx].SessionCacheGeneration = msg.ID
+		if previous.LastDistilledMsgID == targetID || previous.LastDistilledMsgID == tailID {
+			bot.Chats[idx].LastDistilledMsgID = ""
+			if i > 0 {
+				bot.Chats[idx].LastDistilledMsgID = msgs[i-1].ID
+			}
+		}
 	}
 	bot.Chats[idx].Messages = append(bot.Chats[idx].Messages, msg)
 	bot.Chats[idx].UpdatedAt = msg.CreatedAt
@@ -2916,6 +3045,11 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 		bot.Chats[idx].LastUserMsgAt = msg.CreatedAt
 	}
 	err := m.store.SaveBotChats(bot)
+	if err != nil {
+		bot.Chats[idx] = previous
+	} else {
+		m.trackLocalStreamLocked(msg.ID, msg.Streaming)
+	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -2945,6 +3079,7 @@ func (m *Manager) UpdateChatMessage(botID, chatID, msgID string, mutate func(*Bo
 		for mi := range bot.Chats[ci].Messages {
 			if bot.Chats[ci].Messages[mi].ID == msgID {
 				mutate(&bot.Chats[ci].Messages[mi])
+				m.trackLocalStreamLocked(msgID, bot.Chats[ci].Messages[mi].Streaming)
 				bot.Chats[ci].UpdatedAt = time.Now().UTC()
 				found = true
 				break
@@ -3030,6 +3165,9 @@ func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (B
 		return BotMessage{}, errors.New("worker not found")
 	}
 	err := m.store.SaveBotWorkers(bot)
+	if err == nil {
+		m.trackLocalStreamLocked(msg.ID, msg.Streaming)
+	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -3059,6 +3197,7 @@ func (m *Manager) UpdateWorkerMessage(botID, workerID, msgID string, mutate func
 		for mi := range bot.Workers[wi].Messages {
 			if bot.Workers[wi].Messages[mi].ID == msgID {
 				mutate(&bot.Workers[wi].Messages[mi])
+				m.trackLocalStreamLocked(msgID, bot.Workers[wi].Messages[mi].Streaming)
 				bot.Workers[wi].UpdatedAt = time.Now().UTC()
 				found = true
 				break
@@ -3172,6 +3311,9 @@ func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage
 	m.groups[idx].Messages = append(m.groups[idx].Messages, msg)
 	m.groups[idx].UpdatedAt = msg.CreatedAt
 	err := m.saveGroupsLocked()
+	if err == nil {
+		m.trackLocalStreamLocked(msg.ID, msg.Streaming)
+	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -3196,6 +3338,7 @@ func (m *Manager) UpdateGroupMessage(groupID, msgID string, mutate func(*BotMess
 		for mi := range m.groups[gi].Messages {
 			if m.groups[gi].Messages[mi].ID == msgID {
 				mutate(&m.groups[gi].Messages[mi])
+				m.trackLocalStreamLocked(msgID, m.groups[gi].Messages[mi].Streaming)
 				m.groups[gi].UpdatedAt = time.Now().UTC()
 				found = true
 				break
@@ -3531,8 +3674,14 @@ func (m *Manager) CreateGroup(name string, memberBotIDs []string, replyMode stri
 // based on @mentions or coordinator replyMode, appends user + responder messages,
 // and persists the group.
 func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string, error) {
+	return m.RouteGroupMessageWithAttachments(groupID, senderName, text, nil)
+}
+
+// RouteGroupMessageWithAttachments behaves like RouteGroupMessage while also
+// persisting optional local attachment paths on the user message.
+func (m *Manager) RouteGroupMessageWithAttachments(groupID, senderName, text string, attachments []string) ([]string, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(attachments) == 0 {
 		return nil, errors.New("empty group message")
 	}
 	if err := m.beginEdit(); err != nil {
@@ -3551,12 +3700,17 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 	}
 	g := &m.groups[idx]
 	now := time.Now().UTC()
+	var attCopy []string
+	if len(attachments) > 0 {
+		attCopy = append([]string(nil), attachments...)
+	}
 	g.Messages = append(g.Messages, BotMessage{
-		ID:        "gu-" + newID(),
-		Kind:      "user",
-		Sender:    senderName,
-		Text:      text,
-		CreatedAt: now,
+		ID:          "gu-" + newID(),
+		Kind:        "user",
+		Sender:      senderName,
+		Text:        text,
+		Attachments: attCopy,
+		CreatedAt:   now,
 	})
 
 	var members []*Bot
@@ -3907,6 +4061,9 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 	for i := range bot.Chats {
 		if bot.Chats[i].ID == chatID {
 			bot.Chats[i].SessionID = ""
+			resetID := "ctx-" + newID()
+			// A warm ACP worker can keep its previous session even with an empty session ID.
+			bot.Chats[i].SessionCacheGeneration = resetID
 			if clearMessages {
 				bot.Chats[i].Messages = nil
 				bot.Chats[i].HandoverSummary = ""
@@ -3916,7 +4073,7 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 				// Persist a single boundary marker between old and new context turns;
 				// skip empty chats and avoid stacking duplicate consecutive dividers.
 				bot.Chats[i].Messages = append(msgs, BotMessage{
-					ID:        "ctx-" + newID(),
+					ID:        resetID,
 					Kind:      MessageKindContextReset,
 					BotID:     bot.ID,
 					CreatedAt: now,

@@ -4,6 +4,109 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## mobile-v0.8.1 (2026-12-23)
+
+### iOS
+
+Changes since `mobile-v0.8.0`.
+
+- fix(bots,mobile): resolve audited mobile Bot bugs across Go backend, iOS, and Android (#378)
+- fix(mobile,bots): clear bot composers on send and sync resident bot runs to desktop (#377)
+- fix(bots): reload updated MCP servers without restarting (#371)
+- ci: run UI tests in parallel and wait for remote queue completion (#366)
+- feat(bots): add six MCP connector presets and group apps by use case (#361)
+- fix(chat): render Codex annotations and preserve ACP resources (#360)
+- feat(chat): show session timers above the composer (#344)
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(bots): overhaul auto memory distillation, tidy catch-up, and idle auto-reset (#337)
+- feat(git,ui): support composite virtual worktrees for multi-repo workspaces (#332)
+- feat(ui): forward messages between local and connected sessions (#319)
+- feat(bots): support message queuing and steering for local and remote bots (#307)
+
+### Android
+
+Changes since `mobile-v0.8.0`.
+
+- fix(bots,mobile): resolve audited mobile Bot bugs across Go backend, iOS, and Android (#378)
+- fix(mobile,bots): clear bot composers on send and sync resident bot runs to desktop (#377)
+- fix(bots): reload updated MCP servers without restarting (#371)
+- ci: run UI tests in parallel and wait for remote queue completion (#366)
+- feat(bots): add six MCP connector presets and group apps by use case (#361)
+- fix(chat): render Codex annotations and preserve ACP resources (#360)
+- feat(chat): show session timers above the composer (#344)
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(bots): overhaul auto memory distillation, tidy catch-up, and idle auto-reset (#337)
+- feat(git,ui): support composite virtual worktrees for multi-repo workspaces (#332)
+- feat(ui): forward messages between local and connected sessions (#319)
+- feat(bots): support message queuing and steering for local and remote bots (#307)
+
+## v0.55.1 (2026-12-23)
+
+Changes since `v0.55.0`.
+
+- fix(bots,mobile): resolve audited mobile Bot bugs across Go backend, iOS, and Android (#378)
+- fix(mobile,bots): clear bot composers on send and sync resident bot runs to desktop (#377)
+- fix(ui): show compact Codex plugin and app mentions in the composer (#376)
+
+## v0.55.0 (2026-12-22)
+
+Changes since `v0.54.0`.
+
+- fix(codex): query installed plugins for @ mentions (#375)
+- feat(ui): add opt-in input predictions for Codex and Claude Code (#374)
+
+## v0.54.0 (2026-12-22)
+
+Changes since `v0.53.0`.
+
+- fix(bots): reload updated MCP servers without restarting (#371)
+- fix(bots): allow customizing stdio MCP args and fix env forwarding (#373)
+- feat(ui): support file drag-and-drop in bot and remote composers (#372)
+- fix(ui): keep focus while typing in the add apps modal (#370)
+
+## v0.53.0 (2026-12-22)
+
+Changes since `v0.52.0`.
+
+- feat(bots): edit and retry the last chat turn without losing drafts (#368)
+- ci: run UI tests in parallel and wait for remote queue completion (#366)
+- feat(chat): animate outgoing bubbles in desktop chats and bots (#369)
+- fix(ui): preserve local file links in chat and previews (#365)
+- test(ui): wait for the completed memory distillation label
+- test(ui): wait for bot goal and queue updates before asserting
+- fix(bots): sync external Markdown edits without replacing drafts
+
+## v0.52.0 (2026-12-22)
+
+Changes since `v0.51.0`.
+
+- feat(bots): open a local bot folder from the sidebar context menu (#364)
+- feat(chat): add an @ menu for workspace files and agent tools (#363)
+- fix(ui): align leading icons with the first line of multiline text (#362)
+- feat(bots): add six MCP connector presets and group apps by use case (#361)
+- fix(chat): render Codex annotations and preserve ACP resources (#360)
+
+## v0.51.0 (2026-12-22)
+
+Changes since `v0.50.0`.
+
+- fix(ui): prevent pairing code regeneration loops in remote settings (#359)
+- feat(chat): show session timers above the composer (#344)
+- feat(analytics): count new and daily active chats without sending IDs (#358)
+- fix(agent): keep sessions attached until background work finishes (#346)
+- feat(ui): search models by name or ID in the model picker (#352)
+
+## v0.50.0 (2026-12-22)
+
+Changes since `v0.49.0`.
+
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(ui): prevent composer from clipping last-line descenders (#342)
+- fix(git,ui): skip nested linked worktrees and reconcile on parent deletion (#341)
+
 ## v0.49.0 (2026-12-21)
 
 Changes since `v0.48.0`.

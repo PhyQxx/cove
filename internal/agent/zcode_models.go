@@ -12,19 +12,60 @@ const zcodePlanLabelKey = "model.zcode.codingPlan"
 
 func zcodeCodingPlan(id string) bool {
 	_, _, _, start, known := zcodeAccountProviderInfo(id)
-	return (known && !start) || id == "account:bigmodel-coding-plan" || id == "account:zai-coding-plan"
+	if known && !start {
+		return true
+	}
+	switch id {
+	case "account:bigmodel-coding-plan", "account:zai-coding-plan",
+		"bigmodel-api", "zai-api", "builtin:bigmodel", "builtin:zai":
+		return true
+	}
+	return false
+}
+
+func zcodeProviderIsCodingPlan(id string, rule zcodeProviderModels) bool {
+	if zcodeCodingPlan(id) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(rule.Config.Access.Type), "zhipu-coding-plan-api-key") {
+		return true
+	}
+	switch strings.TrimSpace(rule.TemplateID) {
+	case "bigmodel-api", "zai-api":
+		return true
+	}
+	return false
+}
+
+func zcodeHomeDir(req RunRequest) (string, error) {
+	if base := strings.TrimSpace(req.getenv("ZCODE_HOME")); base != "" {
+		return base, nil
+	}
+	if req.Environment != nil {
+		if home := strings.TrimSpace(firstNonEmpty(req.getenv("HOME"), req.getenv("USERPROFILE"))); home != "" {
+			return filepath.Join(home, ".zcode"), nil
+		}
+		return "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", nil
+	}
+	return filepath.Join(home, ".zcode"), nil
 }
 
 // FetchZCodeModels keeps CLI default first and prefers configured Coding Plans
 // over API providers. A built-in fallback must not shadow a qualified model.
 func FetchZCodeModels() ([]ModelChoice, error) {
-	base := strings.TrimSpace(os.Getenv("ZCODE_HOME"))
+	base, err := zcodeHomeDir(RunRequest{})
+	if err != nil {
+		return nil, err
+	}
 	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		base = filepath.Join(home, ".zcode")
+		return nil, nil
 	}
 	configs, err := readZCodeModelConfigs(base, RunRequest{})
 	if err != nil {
@@ -71,9 +112,9 @@ func readZCodeModelConfigs(base string, req RunRequest) ([]zcodeModelConfig, err
 	// modelOrder is a personal ordering preference, not a complete catalog.
 	// Only expand Coding Plans already present in the user's configuration.
 	var plans map[string][]string
-	for _, doc := range configs {
-		for i := range doc.Config.Providers.Rules {
-			rule := &doc.Config.Providers.Rules[i]
+	for di := range configs {
+		for i := range configs[di].Config.Providers.Rules {
+			rule := &configs[di].Config.Providers.Rules[i]
 			id := strings.TrimSpace(rule.ProviderID)
 			if !zcodeCodingPlan(id) {
 				continue
@@ -98,10 +139,11 @@ func zcodeBuiltinPlans(base string, req RunRequest) map[string][]string {
 			if target, err := filepath.EvalSymlinks(bin); err == nil {
 				dir := filepath.Dir(target)
 				paths = append(paths,
-					filepath.Join(dir, "..", "vendor", "provider", name), // npm package
-					filepath.Join(dir, "..", "config", "provider", name), // desktop bundle
-					filepath.Join(dir, "provider", name),
-					filepath.Join(dir, "node_modules", "zcode-app-cli", "vendor", "provider", name), // npm shim
+					filepath.Join(dir, "..", "vendor", "provider", name),                              // npm package
+					filepath.Join(dir, "..", "config", "provider", name),                              // desktop bundle
+					filepath.Join(dir, "provider", name),                                              // sibling bundle
+					filepath.Join(dir, "node_modules", "zcode-app-cli", "vendor", "provider", name),   // npm shim
+					filepath.Join(dir, "node_modules", "@zhipu", "zcode", "vendor", "provider", name), // legacy npm shim
 				)
 			}
 		}
@@ -117,8 +159,8 @@ func zcodeBuiltinPlans(base string, req RunRequest) map[string][]string {
 			continue
 		}
 		for _, r := range doc.Config.Providers.Rules {
-			if zcodeCodingPlan(r.ProviderID) {
-				plans[r.ProviderID] = r.Config.Builtin
+			if id := strings.TrimSpace(r.ProviderID); zcodeCodingPlan(id) {
+				plans[id] = r.Config.Builtin
 			}
 		}
 		break
@@ -129,6 +171,7 @@ func zcodeBuiltinPlans(base string, req RunRequest) map[string][]string {
 type zcodeProviderModels struct {
 	ProviderID   string `json:"providerId"`
 	ProviderName string `json:"providerName"`
+	TemplateID   string `json:"templateId"`
 	Enabled      *bool  `json:"enabled"`
 	Config       struct {
 		Visibility string   `json:"visibility"`
@@ -177,6 +220,47 @@ func ParseZCodeConfigModels(raw []byte) []ModelChoice {
 func zcodeModelChoices(configs []zcodeModelConfig) []ModelChoice {
 	providers := map[string]zcodeProviderModels{}
 	disabled := map[string]bool{}
+	// Collect provider and disable rules across all config files before
+	// emitting choices so rules in later files still filter earlier entries.
+	for _, doc := range configs {
+		for _, r := range doc.Config.Providers.Rules {
+			p := strings.TrimSpace(r.ProviderID)
+			if p == "" {
+				continue
+			}
+			prev, exists := providers[p]
+			if !exists {
+				providers[p] = r
+				continue
+			}
+			if r.Enabled != nil && !*r.Enabled {
+				prev.Enabled = r.Enabled
+			}
+			if strings.EqualFold(strings.TrimSpace(r.Config.Visibility), "hidden") {
+				prev.Config.Visibility = r.Config.Visibility
+			}
+			if strings.TrimSpace(prev.ProviderName) == "" {
+				prev.ProviderName = r.ProviderName
+			}
+			if strings.TrimSpace(prev.TemplateID) == "" {
+				prev.TemplateID = r.TemplateID
+			}
+			if strings.TrimSpace(prev.Config.Access.Type) == "" {
+				prev.Config.Access.Type = r.Config.Access.Type
+			}
+			providers[p] = prev
+		}
+		for _, r := range doc.Config.Models.Rules {
+			if r.Config.Enabled != nil && !*r.Config.Enabled {
+				p := strings.TrimSpace(r.ProviderID)
+				m := strings.TrimSpace(r.ModelID)
+				if p != "" && m != "" {
+					disabled[strings.ToLower(p+"::"+m)] = true
+				}
+			}
+		}
+	}
+
 	seen := map[string]bool{}
 	var choices []ModelChoice
 	add := func(provider, model string) {
@@ -188,19 +272,20 @@ func zcodeModelChoices(configs []zcodeModelConfig) []ModelChoice {
 		if provider != "" {
 			id = provider + "::" + model
 		}
+		dedupKey := strings.ToLower(id)
 		rule := providers[provider]
-		if model == "" || seen[id] || disabled[id] {
+		if model == "" || seen[dedupKey] || disabled[dedupKey] {
 			return
 		}
-		if (rule.Enabled != nil && !*rule.Enabled) || strings.EqualFold(rule.Config.Visibility, "hidden") {
+		if (rule.Enabled != nil && !*rule.Enabled) || strings.EqualFold(strings.TrimSpace(rule.Config.Visibility), "hidden") {
 			return
 		}
-		seen[id] = true
+		seen[dedupKey] = true
 		ch := ModelChoice{ID: id, Label: model, IconKind: inferIconKindWithFallback(model, model, "zcode")}
 		switch {
-		case zcodeCodingPlan(provider):
+		case zcodeProviderIsCodingPlan(provider, rule):
 			ch.SourceLabelKey = zcodePlanLabelKey
-		case strings.HasSuffix(rule.Config.Access.Type, "api-key"):
+		case strings.HasSuffix(strings.ToLower(strings.TrimSpace(rule.Config.Access.Type)), "api-key"):
 			ch.SourceLabelKey = "model.zcode.apiKey"
 		case provider != "":
 			ch.SourceName = firstNonEmpty(strings.TrimSpace(rule.ProviderName), provider)
@@ -208,17 +293,6 @@ func zcodeModelChoices(configs []zcodeModelConfig) []ModelChoice {
 		choices = append(choices, ch)
 	}
 	for _, doc := range configs {
-		for _, r := range doc.Config.Providers.Rules {
-			p := strings.TrimSpace(r.ProviderID)
-			if _, exists := providers[p]; !exists && p != "" {
-				providers[p] = r
-			}
-		}
-		for _, r := range doc.Config.Models.Rules {
-			if r.Config.Enabled != nil && !*r.Config.Enabled {
-				disabled[r.ProviderID+"::"+r.ModelID] = true
-			}
-		}
 		add(doc.Config.Default.ProviderID, doc.Config.Default.ModelID)
 		for _, r := range doc.Config.Providers.Rules {
 			for _, ids := range [][]string{r.Config.ModelOrder, r.Config.Builtin, r.Config.Personal, r.Config.Models} {
@@ -254,7 +328,7 @@ func zcodeModelChoices(configs []zcodeModelConfig) []ModelChoice {
 		if ch.ID == ch.Label && preferred[name] != "" {
 			continue
 		}
-		if ch.SourceLabelKey == zcodePlanLabelKey && preferred[name] == ch.ID {
+		if preferred[name] == ch.ID {
 			ch.BareID = ch.Label
 		}
 		if ch.SourceLabelKey != "" && counts[ch.SourceLabelKey+":"+name] > 1 {
@@ -270,14 +344,12 @@ func zcodeModelChoices(configs []zcodeModelConfig) []ModelChoice {
 // the picker in that case, but never replace an explicit provider selection.
 func (info zcodeSessionInfo) modelSelection(req RunRequest) (map[string]any, bool) {
 	model := strings.TrimSpace(req.Model)
-	provider := info.DefaultProvider
+	sessionProvider := strings.TrimSpace(info.DefaultProvider)
+	provider := sessionProvider
 	if model == "" || req.wsl != nil || strings.Contains(model, "::") || (provider != "" && len(info.AvailableModels) != 0) {
 		return resolveZCodeModelSelection(model, info.AvailableModels, provider)
 	}
-	base := strings.TrimSpace(req.getenv("ZCODE_HOME"))
-	if home := req.getenv("HOME"); base == "" && home != "" {
-		base = filepath.Join(home, ".zcode")
-	}
+	base, _ := zcodeHomeDir(req)
 	if base != "" {
 		configs, _ := readZCodeModelConfigs(base, req)
 		if provider == "" {
@@ -285,7 +357,12 @@ func (info zcodeSessionInfo) modelSelection(req RunRequest) (map[string]any, boo
 		}
 		if len(info.AvailableModels) == 0 {
 			for _, ch := range zcodeModelChoices(configs) {
-				if ch.BareID != "" && strings.EqualFold(model, ch.BareID) {
+				if ch.BareID == "" || !strings.EqualFold(model, ch.BareID) {
+					continue
+				}
+				// Always prefer a configured Coding Plan; only override with a
+				// non-plan provider when the session snapshot did not supply one.
+				if ch.SourceLabelKey == zcodePlanLabelKey || sessionProvider == "" {
 					model = ch.ID
 					break
 				}

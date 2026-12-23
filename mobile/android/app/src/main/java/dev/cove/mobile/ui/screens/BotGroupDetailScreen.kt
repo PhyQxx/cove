@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -37,7 +40,6 @@ import dev.cove.mobile.ui.components.BotMascotAvatar
 import dev.cove.mobile.ui.components.CoveMarkdownView
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -49,18 +51,28 @@ fun BotGroupDetailScreen(
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val group = state.botGroup(groupId)
     val listState = rememberLazyListState()
 
-    var draftText by remember(groupId) { mutableStateOf("") }
+    val composer = remember(groupId) { BotComposerDraftState() }
     var showMentionPicker by remember(groupId) { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val msgs = group?.messages.orEmpty()
+    val lastMsg = msgs.lastOrNull()
+    val streamingGrowthKey = if (lastMsg?.streaming == true) {
+        "${lastMsg.id}:${lastMsg.text.length}:${lastMsg.toolCalls.size}"
+    } else ""
 
-    LaunchedEffect(groupId, group?.messages?.size) {
-        val count = group?.messages?.size ?: 0
-        if (count > 0) {
-            listState.animateScrollToItem(count - 1)
+    LaunchedEffect(groupId, msgs.size) {
+        if (msgs.isNotEmpty()) {
+            listState.scrollToBottomIfNear(force = true)
+        }
+    }
+    LaunchedEffect(groupId, streamingGrowthKey) {
+        if (streamingGrowthKey.isNotEmpty()) {
+            listState.scrollToBottomIfNear(force = false)
         }
     }
 
@@ -72,6 +84,8 @@ fun BotGroupDetailScreen(
     }
 
     val members = group.memberBotIds.mapNotNull { state.bot(it) }
+    val isRunning = state.isBotGroupRunning(group.id)
+    val queued = state.botQueue("grp:${group.id}")
     val modeLabel = if (group.replyMode == "mention") {
         l10n.t("bots.groupModeMention")
     } else {
@@ -79,12 +93,7 @@ fun BotGroupDetailScreen(
     }
 
     fun insertMention(botName: String) {
-        draftText = if (draftText.endsWith("@")) {
-            "$draftText$botName "
-        } else {
-            val prefix = if (draftText.isEmpty() || draftText.endsWith(" ")) "" else " "
-            "$draftText$prefix@$botName "
-        }
+        composer.insertMention(botName)
         showMentionPicker = false
     }
 
@@ -251,6 +260,10 @@ fun BotGroupDetailScreen(
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (queued.isNotEmpty()) {
+                BotQueuedMessagesStrip(queued = queued)
+            }
+
             if (showMentionPicker && members.isNotEmpty()) {
                 val popShape = RoundedCornerShape(14.dp)
                 Column(
@@ -296,23 +309,25 @@ fun BotGroupDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box {
-                    if (draftText.isEmpty()) {
+                    if (composer.text.isEmpty()) {
                         Text(l10n.t("bots.groupComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
                     }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = {
-                            draftText = it
-                            showMentionPicker = it.endsWith("@")
-                        },
-                        textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                        cursorBrush = SolidColor(pal.text),
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    key(composer.resetKey) {
+                        BasicTextField(
+                            value = composer.value,
+                            onValueChange = {
+                                composer.onValueChange(it)
+                                showMentionPicker = it.text.endsWith("@")
+                            },
+                            textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                            cursorBrush = SolidColor(pal.text),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(
                         modifier = Modifier
                             .height(26.dp)
@@ -325,21 +340,37 @@ fun BotGroupDetailScreen(
                         Text("@ ${l10n.t("bots.mentionBtn")}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
                     }
                     Spacer(Modifier.weight(1f))
-                    val canSend = draftText.isNotBlank()
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
-                            .clickable(enabled = canSend) {
-                                val text = draftText
-                                draftText = ""
-                                showMentionPicker = false
-                                scope.launch { store.sendBotGroupMessage(group.id, text) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                    val canSend = composer.canSend
+                    if (isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.danger)
+                                .clickable { store.launchAction { store.cancelBotGroup(group.id) } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (!isRunning || canSend) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
+                                .clickable(enabled = canSend) {
+                                    showMentionPicker = false
+                                    val text = composer.consumeForSend {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                    } ?: return@clickable
+                                    store.launchAction { store.sendBotGroupMessage(group.id, text) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -349,15 +380,16 @@ fun BotGroupDetailScreen(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text(l10n.tf("bots.deleteGroupConfirmTitle", mapOf("name" to group.name))) },
+            containerColor = pal.surface,
+            title = { Text(l10n.tf("bots.deleteGroupConfirmTitle", mapOf("name" to group.name)), color = pal.text) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    scope.launch { store.deleteBotGroup(group.id) }
+                    store.launchAction { store.deleteBotGroup(group.id) }
                 }) { Text(l10n.t("inbox.delete"), color = pal.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel")) }
+                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
             }
         )
     }

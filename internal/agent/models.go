@@ -1288,6 +1288,37 @@ func mergeModelChoices(p Provider, iconKind string, parsed []ModelChoice) []Mode
 	return out
 }
 
+// DisplayLabel formats a model's full display label and optional trailing
+// source tag using translate (when non-nil) to resolve SourceLabelKey.
+func (m ModelChoice) DisplayLabel(translate func(string) string) (label, source string) {
+	if m.ID == "" {
+		if translate != nil {
+			if def := strings.TrimSpace(translate("model.default")); def != "" {
+				return def, ""
+			}
+		}
+		return m.Label, ""
+	}
+	source = strings.TrimSpace(m.SourceName)
+	if m.SourceLabelKey != "" {
+		kind := ""
+		if translate != nil {
+			kind = strings.TrimSpace(translate(m.SourceLabelKey))
+		}
+		if kind != "" {
+			if source == "" {
+				source = kind
+			} else if !strings.Contains(strings.ToLower(source), strings.ToLower(kind)) {
+				source = kind + " · " + source
+			}
+		}
+	}
+	if source == "" {
+		return m.Label, ""
+	}
+	return m.Label + " · " + source, source
+}
+
 // MatchesModel checks whether (modelID, effort) selects this ModelChoice and
 // returns the matching active effort level (or DefaultEffort if unspecified).
 func (m ModelChoice) MatchesModel(modelID, effort string) (matched bool, activeLevel string) {

@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -100,6 +101,9 @@ func (c *DesktopClient) Watch(ctx context.Context, id string, emit func(DesktopE
 	// Provider approval IDs can restart at one in every process. Both
 	// workspace readers need the same unique key, including on replay.
 	return c.watch(ctx, id, func(ev DesktopEvent) {
+		if ev.TimerThreadID != "" && ev.Agent != nil && ev.Agent.Kind == agent.EventSession {
+			ev.Agent.SessionTimers = &desktopTimers{c, "/threads/" + url.PathEscape(ev.TimerThreadID) + "/timers/" + url.PathEscape(id)}
+		}
 		if ev.Agent != nil && ev.Agent.ApprovalID != "" {
 			ev.Agent.ApprovalID = id + "-" + ev.Agent.ApprovalID
 		}
@@ -108,6 +112,29 @@ func (c *DesktopClient) Watch(ctx context.Context, id string, emit func(DesktopE
 		}
 		emit(ev)
 	}, c.ensure)
+}
+
+type desktopTimers struct {
+	client *DesktopClient
+	path   string
+}
+
+func (t *desktopTimers) Watch(ctx context.Context, yield func([]agent.Schedule) bool) {
+	response, err := t.client.request(ctx, http.MethodGet, t.path, nil)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return
+	}
+	dec := json.NewDecoder(response.Body)
+	for {
+		var jobs []agent.Schedule
+		if dec.Decode(&jobs) != nil || !yield(jobs) {
+			return
+		}
+	}
 }
 
 func (c *DesktopClient) watch(ctx context.Context, id string, emit func(DesktopEvent), ensure func(context.Context) error) error {
@@ -199,6 +226,70 @@ func (c *DesktopClient) ResolveBotApproval(ctx context.Context, botID, itemID st
 	}{BotID: botID, ItemID: itemID, Allow: allow}
 	response, err := c.request(ctx, http.MethodPost, "/bots/resolve-approval", body)
 	return checkDesktopResponse(response, err)
+}
+
+// CancelBotRun requests cancellation of an active Bot chat, worker, or group
+// turn running inside the resident daemon.
+func (c *DesktopClient) CancelBotRun(ctx context.Context, key string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	response, err := c.request(ctx, http.MethodPost, "/bots/cancel", struct {
+		Key string `json:"key"`
+	}{Key: key})
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return false, checkDesktopResponse(response, nil)
+	}
+	var out struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	_ = json.NewDecoder(response.Body).Decode(&out)
+	return out.Cancelled, nil
+}
+
+// WatchBots subscribes to the resident daemon's local SSE stream of Bot state
+// changes so the desktop UI wakes immediately when mobile or channel turns start,
+// stream, or finish. Returns cleanly on 404 (older daemon) or ctx cancellation.
+func (c *DesktopClient) WatchBots(ctx context.Context, onChange func()) {
+	if c == nil || onChange == nil {
+		return
+	}
+	delay := 500 * time.Millisecond
+	for ctx.Err() == nil {
+		resp, err := c.request(ctx, http.MethodGet, "/bots/events", nil)
+		if err == nil {
+			if resp.StatusCode == http.StatusNotFound {
+				resp.Body.Close()
+				return
+			}
+			if resp.StatusCode == http.StatusOK {
+				delay = 500 * time.Millisecond
+				scanner := bufio.NewScanner(resp.Body)
+				scanner.Buffer(make([]byte, 0, 8*1024), 256*1024)
+				for scanner.Scan() {
+					line := scanner.Text()
+					if strings.HasPrefix(line, "event:") {
+						ev := strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+						if ev == "bots.changed" {
+							onChange()
+						}
+					}
+				}
+			}
+			resp.Body.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+			if delay < 5*time.Second {
+				delay *= 2
+			}
+		}
+	}
 }
 
 func (c *DesktopClient) request(ctx context.Context, method, path string, body any) (*http.Response, error) {

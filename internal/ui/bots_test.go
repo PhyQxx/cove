@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -229,6 +230,24 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "bots-home-"+tc.name+".png"), tt.Image())
 			}
+
+			// Scout is active; the folder must belong to the right-clicked Reviewer.
+			var opened string
+			a.openURLFunc = func(path string) { opened = path }
+			if err := tt.RightClick(reviewer.Name); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-menu-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.openFolder")); err != nil {
+				t.Fatal(err)
+			}
+			if want := mgr.Store().BotDir(reviewer.Slug); opened != want || a.bots.ctxMenuKind != "" {
+				t.Fatalf("opened %q, want %q and closed menu, got menu %q", opened, want, a.bots.ctxMenuKind)
+			}
+			tt.Frame()
 			checkBotInspectorResize(t, a, tt, a.bots.inspectorTab, tc.name)
 
 			// Exercise Orca-style Create Bot modal, Agent & Model dropdown, & Bot Templates two-pane gallery.
@@ -558,6 +577,73 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			if mgr.BotByID(reviewer.ID) != nil || len(mgr.Bots()) != 1 {
 				t.Fatalf("expected Reviewer deleted via UI, remaining bots=%d", len(mgr.Bots()))
 			}
+		})
+	}
+}
+
+func TestOutgoingBubbleBounce(t *testing.T) {
+	const text = "Synthetic outgoing message"
+	check := func(t *testing.T, tt *ui.Tester, stationary bool) {
+		t.Helper()
+		bounds := func() ui.Rect {
+			r, ok := tt.Find(text)
+			if !ok {
+				t.Fatal("outgoing message missing")
+			}
+			return r
+		}
+		tt.Frame()
+		start := bounds()
+		peak := start
+		for range 10 {
+			tt.Advance(30 * time.Millisecond)
+			if r := bounds(); r.W > peak.W {
+				peak = r
+			}
+		}
+		rest := bounds()
+		tt.Advance(time.Second)
+		if bounds() != rest {
+			t.Fatal("bubble did not settle within 300ms")
+		}
+		if stationary {
+			if start != rest || peak != rest {
+				t.Fatalf("unexpected bubble movement: %v, %v, %v", start, peak, rest)
+			}
+		} else if start.Y-rest.Y < 13 || peak.Y >= rest.Y || start.W > rest.W*0.95 || peak.W < rest.W*1.015 ||
+			start.X+start.W < rest.X+rest.W {
+			t.Fatalf("expected a lift and scale rebound anchored at the right: %v, %v, %v", start, peak, rest)
+		}
+	}
+	t.Run("chat", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		th := a.activeThread()
+		th.Messages = nil
+		th.Status = StatusReady
+		a.Sync()
+		tt.Frame()
+		tab := a.focusedPane().currentTab()
+		a.dispatchPromptToThread(tab, th, text, nil, nil)
+		a.dispatchPromptToThread(tab, th, "Synthetic follow-up", nil, nil)
+		a.Sync()
+		check(t, tt, false)
+		history := th.Messages
+		th.Messages = nil
+		a.Sync()
+		tt.Frame()
+		th.Messages = history
+		a.Sync()
+		check(t, tt, true)
+	})
+	for name, reduced := range map[string]bool{"bot": false, "bot reduced motion": true} {
+		t.Run(name, func(t *testing.T) {
+			a, tt, _, b, _ := setupBotQueueTestApp(t, true, "en")
+			a.Runner = nil
+			tt.SetPreferences(ui.Preferences{ReduceMotion: reduced})
+			a.bots.composerDraft.Set(text)
+			a.sendBotChatPrompt(b.ID, b.Chats[0].ID)
+			check(t, tt, reduced)
 		})
 	}
 }
@@ -1087,6 +1173,78 @@ func TestBotsP0P1WorklogNotificationsAttachmentsChatsOffersAndModals(t *testing.
 	}
 }
 
+func TestBotMCPApps(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Assistant", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			st := a.ensureBotsState()
+			for i, tc := range []struct {
+				cat  string
+				kind bots.ConnectorKind
+			}{{"research", "deepwiki"}, {"design", "playwright"}, {"docs", "feishu-docs"}} {
+				click(a.t("bots.apps.cat." + tc.cat))
+				if tc.kind == "feishu-docs" {
+					st.connectorSearch.Set("feishu")
+					tt.Frame()
+				}
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "mcp-"+tc.cat+"-"+locale+".png"), tt.Image())
+				}
+				click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(tc.kind))
+				if tc.kind == "feishu-docs" {
+					if got := st.connectorMCPArgs.Peek(); !strings.Contains(got, "docx.v1.document.rawContent") {
+						t.Fatalf("expected default feishu-docs args prefilled, got %q", got)
+					}
+					st.connectorAppID.Set("cli_example")
+					st.connectorToken.Set("test-secret")
+					st.connectorMCPArgs.Set("mcp --token-mode auto -t preset.doc.default")
+					tt.Frame()
+				}
+				if tc.kind != "deepwiki" {
+					if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+						savePNG(t, filepath.Join(dir, "mcp-setup-"+tc.cat+"-"+locale+".png"), tt.Image())
+					}
+					click(a.t("bots.apps.connectSave"))
+				}
+				if got := mgr.ResolveMCPServers(bot.ID); len(got) != i+1 || got[i]["name"] != string(tc.kind) {
+					t.Fatalf("%s: %v", tc.kind, got)
+				} else if tc.kind == "feishu-docs" {
+					if fmt.Sprint(got[i]["args"]) != "[mcp --token-mode auto -t preset.doc.default]" {
+						t.Fatalf("expected saved custom feishu-docs args, got %v", got[i]["args"])
+					}
+					// Re-opening the edit form must retain the custom args rather than reverting to defaults.
+					click(a.t("bots.apps.addedBtn") + " " + a.botConnectorName(tc.kind))
+					if reopened := st.connectorMCPArgs.Peek(); reopened != "mcp --token-mode auto -t preset.doc.default" {
+						t.Fatalf("reopened feishu-docs args = %q, want custom args", reopened)
+					}
+					click(a.t("common.cancel"))
+				}
+			}
+		})
+	}
+}
+
 func TestConnectorBrandLogosContactSheet(t *testing.T) {
 	catalog := bots.ConnectorCatalog()
 	for _, meta := range catalog {
@@ -1111,7 +1269,7 @@ func TestConnectorBrandLogosContactSheet(t *testing.T) {
 			pal := components.NewPalette(tc.dark)
 			tt := ui.NewTester(func() {
 				ui.Box().Style(
-					s.Width(960), s.Height(420), s.Background(pal.Background), s.Padding(24),
+					s.Width(960), s.Height(560), s.Background(pal.Background), s.Padding(24),
 				).Children(func() {
 					ui.Box().Style(
 						s.Width(s.Fill), s.Columns(s.Repeat(5, s.Fr(1))), s.Gap(14),
@@ -1131,7 +1289,7 @@ func TestConnectorBrandLogosContactSheet(t *testing.T) {
 						}
 					})
 				})
-			}, 960, 420)
+			}, 960, 560)
 			tt.Frame()
 			savePNG(t, filepath.Join(dir, "bots-connector-logos-"+tc.name+".png"), tt.Image())
 		})
@@ -2172,11 +2330,16 @@ func TestBotGoalsHome(t *testing.T) {
 			frameUntil(t, tt, "create goal", func() bool { return len(m.GoalBoards()[b.ID].Goals) == 1 && a.bots.goals.draft == nil })
 			tt.Frame()
 			click("goal.pause")
-			frameUntil(t, tt, "pause goal", func() bool { return m.GoalBoards()[b.ID].Goals[0].Status == "paused" })
-			tt.Frame()
+			// The manager unlocks before posting the UI refresh, so wait for the next action too.
+			frameUntil(t, tt, "pause goal", func() bool {
+				_, visible := tt.Find(a.t("goal.resume"))
+				return visible && m.GoalBoards()[b.ID].Goals[0].Status == "paused"
+			})
 			click("goal.resume")
-			frameUntil(t, tt, "resume goal", func() bool { return m.GoalBoards()[b.ID].Goals[0].Status == "active" })
-			tt.Frame()
+			frameUntil(t, tt, "resume goal", func() bool {
+				_, visible := tt.Find(a.t("goal.pause"))
+				return visible && m.GoalBoards()[b.ID].Goals[0].Status == "active"
+			})
 			click("bots.goals.settings")
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "goals-"+tc.locale+".png"), tt.Image())
@@ -2635,6 +2798,70 @@ func TestChannelOfferStatus(t *testing.T) {
 	}
 }
 
+func TestBotStreamApprovalLocale(t *testing.T) {
+	a, tt := newHeadlessApp(false, "fr")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Test Bot", Provider: "claude", PermissionMode: "Ask for approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbacks := make(chan func(agent.Event), 1)
+	decisions := make(chan agent.ApprovalDecision, 1)
+	done := make(chan struct{})
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		callbacks <- emit
+		return agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+			decisions <- dec
+			return true
+		}), nil
+	})
+	deny := a.t("bots.hook.deny")
+	a.startBotChatTurn(b, b.Chats[0].ID, "Request approval")
+	defer func() {
+		close(done)
+		key := a.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID)
+		frameUntil(t, tt, "bot stream cleanup", func() bool { return !a.isBotRunActive(key) })
+	}()
+	var emit func(agent.Event)
+	select {
+	case emit = <-callbacks:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bot stream did not start")
+	}
+	// Model a callback overlapping a tracked frame without racing the test renderer.
+	runs := 0
+	frame := ui.NewMemo(func() int {
+		runs++
+		if runs == 1 {
+			emit(agent.Event{Kind: agent.EventApproval, ApprovalID: "test-approval", ApprovalHeadline: "Test tool"})
+		}
+		return runs
+	})
+	frame.Get()
+	tt.SetLocale("en")
+	if frame.Get() != 1 {
+		t.Error("stream callback subscribed the frame to the UI locale")
+	}
+	cur := mgr.BotByID(b.ID)
+	if len(cur.Items) != 1 || len(cur.Items[0].Suggestions) != 2 || cur.Items[0].Suggestions[1] != deny {
+		t.Fatalf("expected a localized approval card, got %+v", cur.Items)
+	}
+	a.resolveBotItem(cur, cur.Items[0], deny)
+	select {
+	case dec := <-decisions:
+		if dec != agent.ApprovalDeny {
+			t.Errorf("denial after locale change returned %v", dec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval was not resolved")
+	}
+}
+
 func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2721,19 +2948,16 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 				t.Fatal("expected group turn RunRequest.HookURL to be populated")
 			}
 
-			// Wait for the Needs-You approval item to be created instead of silently denied.
-			frameUntil(t, tt, "group approval item", func() bool {
-				cur := mgr.BotByID(b.ID)
-				return cur != nil && len(cur.Items) > 0
-			})
+			// The manager creates the item before appending its card to the group transcript.
+			allow := a.t("bots.hook.allow")
+			frameUntil(t, tt, "group approval button", func() bool { return tt.HasText(allow) })
 			select {
 			case dec := <-decCh:
 				t.Fatalf("group approval resolved prematurely with %v before user clicked", dec)
 			default:
 			}
 
-			tt.Frame()
-			if err := tt.Click(a.t("bots.hook.allow")); err != nil {
+			if err := tt.Click(allow); err != nil {
 				t.Fatalf("expected inline approval Allow button in group chat: %v", err)
 			}
 			tt.Frame()
@@ -3749,13 +3973,10 @@ func TestBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 			// Release executor and verify Done status appears in both chat strip and Memory inspector.
 			close(release)
 			frameUntil(t, tt, "distill done status", func() bool {
-				return mgr.DistillStatus(bot.ID).State == bots.DistillStateDone
+				status := mgr.DistillStatus(bot.ID)
+				return status.State == bots.DistillStateDone && tt.HasText(a.botDistillStatusLabel(status))
 			})
-			tt.Frame()
 			wantDone := a.botDistillStatusLabel(mgr.DistillStatus(bot.ID))
-			if !tt.HasText(wantDone) {
-				t.Fatalf("expected done distill status %q in UI, got %q", wantDone, tt.Texts())
-			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "bot_context_reset_and_distill_done_"+tc.name+".png"), tt.Image())
 			}
@@ -4726,5 +4947,296 @@ func TestBotComposerDraftAndAttachmentsIsolatedAcrossViews(t *testing.T) {
 	tt.Frame()
 	if got := st.composerDraft.Peek(); got != "typed in alpha only" {
 		t.Fatalf("expected Alpha typed draft restored after clicking back, got %q", got)
+	}
+}
+
+func TestAddConnectorModalInputsKeepFocusWhileTyping(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Budget", Provider: string(agent.ProviderClaude)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+
+			// 1. Typing into the app catalog search input across frames (and across
+			//    background botsRev ticks) must keep focus and retain all characters.
+			if err := tt.Click(a.t("bots.apps.searchPlaceholder")); err != nil {
+				t.Fatalf("click app search input: %v", err)
+			}
+			tt.Type("g")
+			tt.Frame()
+			tt.Type("it")
+			a.markBots()
+			tt.Frame()
+			tt.Type("hub")
+			tt.Frame()
+
+			if got := a.bots.connectorSearch.Peek(); got != "github" {
+				t.Fatalf("expected app search input to retain focus across frames and capture %q, got %q", "github", got)
+			}
+			if !tt.HasText(a.botConnectorName(bots.ConnectorGitHub)) {
+				t.Fatalf("expected filtered catalog to show %q", a.botConnectorName(bots.ConnectorGitHub))
+			}
+
+			// 2. Typing into the MCP URL field in the "+ Add by URL" config subview
+			//    must keep focus even as the OAuth button reactively appears.
+			if err := tt.Click(a.t("bots.apps.addByURL")); err != nil {
+				t.Fatalf("click add by URL: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click("https://mcp.example.com/mcp"); err != nil {
+				t.Fatalf("click MCP URL field: %v", err)
+			}
+			tt.Type("h")
+			tt.Frame()
+			tt.Type("ttps://mcp.test")
+			tt.Frame()
+
+			if got := a.bots.connectorURL.Peek(); got != "https://mcp.test" {
+				t.Fatalf("expected MCP URL input to retain focus across frames and capture %q, got %q", "https://mcp.test", got)
+			}
+			if _, ok := tt.Find(a.t("bots.apps.oauthBtn")); !ok {
+				t.Fatalf("expected browser OAuth button to appear after typing an MCP URL")
+			}
+		})
+	}
+}
+
+func TestBotComposersDropFilesFoldersAndSend(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	a.InitBotsManager(mgr)
+	fake := &fakeBotRunner{reply: "Reviewed attachments.", sessionID: "sess_drop_01"}
+	a.Runner = fake
+
+	botA, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:      "Bot Drop",
+		Provider:  "claude",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := botA.Chats[0].ID
+	wk, err := mgr.RegisterWorker(botA.ID, bots.BotWorker{
+		ChatID:   chatID,
+		RepoName: "demo-repo",
+		Branch:   "bot/drop-test",
+		Title:    "Drop worker",
+		Status:   "waiting",
+	})
+	if err != nil {
+		t.Fatalf("RegisterWorker: %v", err)
+	}
+	grp, err := mgr.CreateGroup("Drop Squad", []string{botA.ID}, "mention")
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	folder := filepath.Join(tmpDir, "ref images.png")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noteFile := filepath.Join(folder, "notes.txt")
+	if err := os.WriteFile(noteFile, []byte("Synthetic bot notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imgFile := filepath.Join(tmpDir, "preview.png")
+	if err := os.WriteFile(imgFile, makeSyntheticPNG(t, 32, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bot 1-on-1 Chat: drop image, file, and duplicate folder, remove folder, then send.
+	a.openBotChat(botA.ID, chatID)
+	tt.Frame()
+	chatPlaceholder := a.tf("bots.composerPlaceholder", map[string]any{"name": botA.Name})
+	bounds, ok := tt.Find(chatPlaceholder)
+	if !ok {
+		t.Fatalf("bot chat composer %q not found", chatPlaceholder)
+	}
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, imgFile, noteFile, folder, folder) {
+		t.Fatalf("bot chat composer did not accept dropped files")
+	}
+	tt.Frame()
+	st := a.ensureBotsState()
+	if len(st.composerAttachments) != 3 {
+		t.Fatalf("expected 3 deduplicated attachments in bot chat, got %+v", st.composerAttachments)
+	}
+	if !st.composerAttachments[0].IsImage || st.composerAttachments[0].Thumb == nil {
+		t.Fatalf("expected decoded image thumbnail for dropped PNG, got %+v", st.composerAttachments[0])
+	}
+	if st.composerAttachments[2].IsImage || !st.composerAttachments[2].IsDir {
+		t.Fatalf("expected dropped folder to be IsDir=true, IsImage=false, got %+v", st.composerAttachments[2])
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tt.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "bot-composer-drop-light.png"), tt.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tt.Frame()
+		tt.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "bot-composer-drop-dark.png"), tt.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tt.Frame()
+		tt.Advance(260 * time.Millisecond)
+	}
+	if err := tt.Click("Remove " + filepath.Base(folder)); err != nil {
+		t.Fatalf("remove folder chip in bot chat: %v", err)
+	}
+	tt.Frame()
+	if len(st.composerAttachments) != 2 {
+		t.Fatalf("expected 2 attachments after removing folder, got %+v", st.composerAttachments)
+	}
+	st.composerDraft.Set("Check dropped chat files")
+	a.sendBotChatPrompt(botA.ID, chatID)
+	frameUntil(t, tt, "bot chat turn completion", func() bool {
+		return !a.isBotRunActive(a.botRunKey(botViewChat, botA.ID+":"+chatID))
+	})
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected bot chat composer attachments cleared after send, got %+v", st.composerAttachments)
+	}
+	if len(fake.seenReq.Images) != 1 || fake.seenReq.Images[0] != imgFile || len(fake.seenReq.Files) != 1 || fake.seenReq.Files[0] != noteFile {
+		t.Fatalf("unexpected bot chat runner attachments: images=%v files=%v", fake.seenReq.Images, fake.seenReq.Files)
+	}
+	if !strings.Contains(fake.seenReq.Prompt, "[Attached image: "+imgFile+"]") || !strings.Contains(fake.seenReq.Prompt, "[Attached file: "+noteFile+"]") {
+		t.Fatalf("expected attachment lines in bot chat prompt, got %q", fake.seenReq.Prompt)
+	}
+
+	// 2. Bot Worker: drop file + folder, send attachment-only message.
+	a.openBotWorker(botA.ID, wk.ID)
+	tt.Frame()
+	wkPlaceholder := a.tf("bots.workerPlaceholder", map[string]any{"id": wk.ID})
+	bounds, ok = tt.Find(wkPlaceholder)
+	if !ok {
+		t.Fatalf("bot worker composer %q not found", wkPlaceholder)
+	}
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, noteFile, folder) {
+		t.Fatalf("bot worker composer did not accept dropped files")
+	}
+	tt.Frame()
+	if len(st.composerAttachments) != 2 {
+		t.Fatalf("expected 2 attachments in bot worker composer, got %+v", st.composerAttachments)
+	}
+	fake.seenReq = agent.RunRequest{}
+	a.sendBotWorkerPrompt(botA.ID, wk.ID)
+	frameUntil(t, tt, "bot worker turn completion", func() bool {
+		return !a.isBotRunActive(a.botRunKey(botViewWorker, wk.ID))
+	})
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected worker composer attachments cleared after send, got %+v", st.composerAttachments)
+	}
+	if len(fake.seenReq.Files) != 1 || fake.seenReq.Files[0] != noteFile || !strings.Contains(fake.seenReq.Prompt, "[Attached folder: "+folder+"]") {
+		t.Fatalf("unexpected worker runner attachments: prompt=%q files=%v", fake.seenReq.Prompt, fake.seenReq.Files)
+	}
+
+	// 3. Bot Group: drop image, send to group, verify persisted message and runner request.
+	a.openBotGroup(grp.ID)
+	tt.Frame()
+	grpPlaceholder := a.tf("bots.groupPlaceholder", map[string]any{"name": grp.Name})
+	bounds, ok = tt.Find(grpPlaceholder)
+	if !ok {
+		t.Fatalf("bot group composer %q not found", grpPlaceholder)
+	}
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, imgFile) {
+		t.Fatalf("bot group composer did not accept dropped files")
+	}
+	tt.Frame()
+	if len(st.composerAttachments) != 1 || st.composerAttachments[0].Path != imgFile {
+		t.Fatalf("expected 1 image attachment in bot group composer, got %+v", st.composerAttachments)
+	}
+	fake.seenReq = agent.RunRequest{}
+	st.composerDraft.Set("@" + botA.Name + " inspect screenshot")
+	a.sendBotGroupPrompt(grp.ID)
+	frameUntil(t, tt, "bot group turn completion", func() bool {
+		return !a.isBotGroupActive(mgr.GroupByID(grp.ID))
+	})
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected group composer attachments cleared after send, got %+v", st.composerAttachments)
+	}
+	if len(fake.seenReq.Images) != 1 || fake.seenReq.Images[0] != imgFile || !strings.Contains(fake.seenReq.Prompt, "[Attached image: "+imgFile+"]") {
+		t.Fatalf("unexpected group runner attachments: prompt=%q images=%v", fake.seenReq.Prompt, fake.seenReq.Images)
+	}
+	updatedGrp := mgr.GroupByID(grp.ID)
+	foundUserAtt := false
+	for _, m := range updatedGrp.Messages {
+		if m.Kind == "user" && len(m.Attachments) == 1 && m.Attachments[0] == imgFile {
+			foundUserAtt = true
+			break
+		}
+	}
+	if !foundUserAtt {
+		t.Fatalf("expected persisted group user message with attachment %q, got %+v", imgFile, updatedGrp.Messages)
+	}
+
+	// 4. Draft-scoped commit never leaks into another bot conversation if the user switches views mid-decode.
+	botB, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:      "Bot Other",
+		Provider:  "claude",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot B: %v", err)
+	}
+	a.openBotChat(botA.ID, chatID)
+	draftA := st.botDraft
+	a.openBotChat(botB.ID, botB.Chats[0].ID)
+	if added := a.commitPreparedBotAttachments(draftA, prepareAttachmentsFromPaths([]string{noteFile})); added != 1 {
+		t.Fatalf("expected 1 attachment committed for background bot A draft, got %d", added)
+	}
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected active bot B attachments to stay empty, got %+v", st.composerAttachments)
+	}
+	a.openBotChat(botA.ID, chatID)
+	if len(st.composerAttachments) != 1 || st.composerAttachments[0].Path != noteFile {
+		t.Fatalf("expected background attachment restored on bot A, got %+v", st.composerAttachments)
+	}
+	st.clearComposerDraft("chat:" + botA.ID + ":" + chatID)
+
+	// 5. Demo/headless mode (Runner == nil) supports attachment-only group sends.
+	a.Runner = nil
+	a.openBotGroup(grp.ID)
+	tt.Frame()
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, noteFile) {
+		t.Fatalf("bot group composer did not accept dropped file in headless mode")
+	}
+	a.sendBotGroupPrompt(grp.ID)
+	updatedGrp = mgr.GroupByID(grp.ID)
+	foundNoteAtt := false
+	for _, m := range updatedGrp.Messages {
+		if m.Kind == "user" && len(m.Attachments) == 1 && m.Attachments[0] == noteFile {
+			foundNoteAtt = true
+			break
+		}
+	}
+	if !foundNoteAtt {
+		t.Fatalf("expected attachment-only group message persisted in demo mode, got %+v", updatedGrp.Messages)
 	}
 }

@@ -70,6 +70,14 @@ For Copilot, Qwen Code, Kiro and Cline, install and sign in to the CLI first, th
 
 After starting or loading a chat, type `/` to see the session’s commands. Cove forwards standard ACP commands with their arguments. Kiro’s extension also accepts commands with a single value, such as `/effort high`. Use the terminal for interactive pickers, sign-in, Kiro commands requiring structured arguments, and CLI-only commands. Cline uses the local session backend. When it advertises the corresponding modes, `/plan` and `/act` switch modes and send any following text as the prompt.
 
+### Background tasks
+
+When a CLI reports work that continues after its reply, open **Background tasks** above the composer to check progress. You can send a follow-up in the same chat. **Stop task** or **Pause** appears only when Cove can target that task individually. For Claude Code schedules, ask Claude to cancel the job or stop the loop in that chat.
+
+The CLI owns scheduling and execution. OpenCode, Claude Code and compatible Qwen Code versions can report session schedules. Codex can report terminals and child threads. ZCode, Grok Build and Oh My Pi expose additional task events. Local Hermes monitoring needs a matching process record and session ID. Other ACP tools must explicitly report ongoing background work. A command detached without any task signals may finish without a chat update.
+
+With background runs enabled, reopening the desktop reconnects to the running service and its journal. If the journal is lost after Cove has recorded a background task, Cove skips automatic resubmission to avoid starting it twice.
+
 ### Goal mode
 
 Click the target beside the attachment button or type `/goal`. The **Goal mode** chip appears below the text, and the editor shows only the objective. Click × to keep the draft as a regular message without changing a saved goal. The agent decides when to continue and when to stop.
@@ -96,6 +104,14 @@ For other agents, click the **Goal mode** label to see this session’s goal com
 | Factory Droid | Start Missions with `/missions`, then provide the objective separately |
 
 When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
+
+### Bot MCP connectors
+
+Open **Connectors** in a desktop Bot chat. Claude Code and Codex can use the selected tools in regular chats. Background goal research stays isolated from these connectors.
+
+- **Search & research**: DeepWiki answers questions about public GitHub repositories and Microsoft Learn searches official documentation. Neither requires a login. For Tavily, sign in through the browser or enter an API key in advanced settings.
+- **Design & browser**: Enable the MCP server in Figma Desktop on the same host. For Playwright, install [Playwright MCP](https://github.com/microsoft/playwright-mcp) and a browser on the host, with `playwright-mcp` on PATH. Each launch uses an isolated browser profile.
+- **Docs & Projects → Feishu Docs MCP**: Install [Feishu MCP](https://github.com/larksuite/lark-openapi-mcp) with `lark-mcp` on the host PATH. Enter the app ID and secret, grant read-only access, and share the documents with the app. Give the Bot a document or wiki link to read. The Feishu / Lark messaging channel is configured separately.
 
 ### Long-term Bot goals
 

@@ -1326,6 +1326,15 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 		return hasRepos, effectiveMode, repo, base
 	}
 
+	workspaceDir := func(mode NewSessionMode, repo Repo) string {
+		switch mode {
+		case NewSessionQuick:
+			return ""
+		case NewSessionExistingWorktree:
+			return expandHome(tab.TargetWorktreePath)
+		}
+		return expandHome(repo.Path)
+	}
 	ui.Column().Key("blank-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 		ui.ScrollView().Key("blank-scroll-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Padding(32, 24)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
@@ -1501,7 +1510,18 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 			})
 		})
 
-		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true), style.Gap(8)).Children(func() {
+			mentions := newMentionMenu(promptSig)
+			ui.Dynamic(func() {
+				var root string
+				if strings.Contains(promptSig.Get(), "@") {
+					a.sig.chatRev.Get()
+					a.sig.sidebarRev.Get()
+					_, mode, repo, _ := resolveMode()
+					root = workspaceDir(mode, repo)
+				}
+				mentions.render(a, pal, pane, tab, nil, tab.NewProvider, root)
+			})
 			surface := components.ComposerSurface(pal).
 				Style(
 					style.MaxWidth(740),
@@ -1515,8 +1535,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				OnFileDrop(func(dropped []string) {
 					dragOverSig.Set(false)
 					if len(dropped) > 0 {
-						a.addAttachmentPathsToTab(tab, dropped)
-						a.markChat()
+						a.addAttachmentPathsToTabAsync(tab, dropped)
 					}
 				}).
 				OnFileDragOver(func(over bool) {
@@ -1524,15 +1543,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				})
 
 			surface.Children(func() {
-				ui.Show(dragOverSig, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-						ui.Text(func() string {
-							_ = a.sig.locale.Get()
-							return a.t("chat.dropToAttach")
-						}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-					})
-				})
+				a.renderComposerDropBanner(pal, dragOverSig)
 
 				ui.Dynamic(func() {
 					_ = a.sig.chatRev.Get()
@@ -1543,7 +1554,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				})
 
 				var area *ui.TextAreaElement
-				area = ui.TextAreaBase(a.goalEditorText(tab, nil, promptSig)).
+				area = mentions.input(a, pal, tab, nil).
 					Placeholder(func() string {
 						_ = a.sig.locale.Get()
 						if agent.IsGoalCommand(agent.Provider(tab.NewProvider), promptSig.Get()) {
@@ -1576,6 +1587,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						return ok
 					}).
 					OnTextKey(func(k ui.TextKey) bool {
+						if mentions.handle(k) {
+							return true
+						}
 						if k.Key != ui.KeyEnter {
 							return false
 						}
@@ -1592,9 +1606,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						a.Sync()
 						return true
 					})
-				area.Key("new-ta-"+tab.ID).
+				area.Key("new-ta-" + tab.ID).
 					Label(a.t("blank.placeholder")).
-					Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+					Style(components.ComposerInputStyle(pal))
 
 				ui.Dynamic(func() {
 					_ = a.sig.chatRev.Get()
@@ -1756,14 +1770,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							if model.Provider == "" {
 								return
 							}
-							workDir := repo.Path
-							switch effectiveMode {
-							case NewSessionQuick:
-								workDir = ""
-							case NewSessionExistingWorktree:
-								workDir = tab.TargetWorktreePath
-							}
-							workDir = expandHome(workDir)
+							workDir := workspaceDir(effectiveMode, repo)
 							modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
 							modelWrap.Children(func() {
 								active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
@@ -1988,6 +1995,44 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 	})
 }
 
+func (a *App) outgoingMessage(id, text string, atts []Attachment) *Message {
+	if id == "" {
+		id = a.nextID("msg-u")
+	}
+	a.markOutgoingBubble(id)
+	return &Message{ID: id, CreatedAt: time.Now(), IsUser: true, Text: text, Attachments: atts}
+}
+
+func (a *App) markOutgoingBubble(id string) {
+	if id == "" || a.uiCtx == nil || a.uiCtx.Preferences().ReduceMotion {
+		return
+	}
+	if a.pendingBubbles == nil {
+		a.pendingBubbles = make(map[string]bool)
+	}
+	a.pendingBubbles[id] = true
+	// A background send may never mount a row. Don't animate it when opening history.
+	a.uiCtx.After(500*time.Millisecond, func() { delete(a.pendingBubbles, id) })
+}
+
+func (a *App) outgoingBubbleMotion(id string) style.Attr {
+	if !a.pendingBubbles[id] {
+		return style.Attr{}
+	}
+	delete(a.pendingBubbles, id) // Virtual rows remount on scroll.
+	bounce := func(start, peak, rest float32) *ui.Animated {
+		return ui.Keyframes([]ui.Keyframe{
+			{Value: start},
+			{At: 150 * time.Millisecond, Value: peak, Ease: ui.EaseOut},
+			{At: 300 * time.Millisecond, Value: rest, Ease: ui.EaseInOut},
+		})
+	}
+	return style.Of(style.Origin(1, 1), ui.LivePose(ui.AnimatedPose{
+		Y:     bounce(14, -3, 0),
+		Scale: bounce(0.94, 1.02, 1),
+	}))
+}
+
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
@@ -2023,6 +2068,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.End)).Children(func() {
 			ui.Column().
 				Style(
+					a.outgoingBubbleMotion(m.ID),
 					style.MaxWidth(540),
 					style.Padding(10, 15),
 					style.Gap(8),
@@ -2131,7 +2177,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				if text := preceding.Get(); text != "" {
 					defer a.bindRenderThread(t)()
-					bindQuote(markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
+					bindQuote(markdown.View(formatAssistantMarkdown(text, t.WorktreePath, false), a.assistantLinkOptions(pane, tab, t)).Style(style.FontWeight(components.WeightRegular)))
 				}
 			})
 			if g.Peek().card != nil {
@@ -2179,7 +2225,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}
 			return m.withoutQuestionEcho(text, len(m.Text))
 		})
-		opts := a.markdownLinkOptions(&a.MarkdownOpts, pane, t)
+		opts := a.assistantLinkOptions(pane, tab, t)
 		if jumping {
 			// Replaying existing prose would keep the list following the end
 			// and push the notification's question out of view.
@@ -2218,15 +2264,18 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				bindQuote(markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
+				bindQuote(markdown.View(formatAssistantMarkdown(afterText, wt, false), a.assistantLinkOptions(pane, tab, t)).Style(style.FontWeight(components.WeightRegular)))
 			}
-			linkedImages := ui.NewMemoFunc(func() []string {
+			linkedText := ui.NewMemo(func() string {
 				_ = textSig.Get()
+				return agent.AssistantMarkdown(displayMessageText(t, m), nil)
+			})
+			linkedImages := ui.NewMemoFunc(func() []string {
 				wt := ""
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				return extractLinkedLocalImages(displayMessageText(t, m), wt)
+				return extractLinkedLocalImages(linkedText.Get(), wt)
 			}, slices.Equal)
 			ui.Dynamic(func() {
 				paths := linkedImages.Get()
@@ -2236,12 +2285,11 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderMessageImageGalleryPaths(pal, t, m, paths)
 			})
 			linkedFiles := ui.NewMemoFunc(func() []string {
-				_ = textSig.Get()
 				wt := ""
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				return extractLinkedLocalDeliverableFiles(displayMessageText(t, m), wt)
+				return extractLinkedLocalDeliverableFiles(linkedText.Get(), wt)
 			}, slices.Equal)
 			ui.Dynamic(func() {
 				paths := linkedFiles.Get()
@@ -2730,7 +2778,7 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		_ = a.sig.locale.Get()
 		trackRev(&t.turnRev)
 		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
-			return a.t("chat.replyComplete")
+			return a.t("chat.monitoringTasks")
 		}
 		if !m.ThinkingLive {
 			return a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
@@ -4284,8 +4332,12 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
 	composerSig := tab.ensureComposerSig()
+	ui.OnCleanup(t.stopPrediction)
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v
+		if v != "" {
+			t.stopPrediction()
+		}
 		tab.slashDismissed = false
 		if tab.slashSelSig != nil && tab.slashSelSig.Peek() != 0 {
 			tab.slashSelSig.Set(0)
@@ -4297,6 +4349,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 		Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).
 		Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740), style.Gap(8)).Children(func() {
+				a.renderSessionTimers(pal, pane, tab, t)
 				ui.Dynamic(func() {
 					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()
@@ -4309,11 +4362,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						a.renderAgentTasks(pal, pane, tab, t)
 					}
 					if tab.edit != nil {
-						ui.Row().Key("editing-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Icon(icons.edit).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-							ui.Text(a.t("chat.editing")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.TextSecondary))
-							components.GhostButton(pal, a.t("rename.cancel"), icons.closeX, pal.TextMuted, false).Key("cancel-edit-" + pane.ID + "-" + tab.ID).OnClick(func() { a.finishMessageEdit(tab) })
-						})
+						a.renderMessageEditBanner(pal, pane.ID+"-"+tab.ID, a.t("chat.editing"), func() { a.finishMessageEdit(tab) })
 					}
 					if h := tab.pendingSwitch; h != nil {
 						ui.Row().Key("pending-switch-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -4344,10 +4393,12 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					}
 				})
 
+				mentions := newMentionMenu(composerSig)
 				ui.Dynamic(func() {
 					_ = a.sig.locale.Get()
 					a.renderGoalFallback(pal, pane, tab, t)
 					a.renderSlashCommandMenu(pal, pane, tab, t, composerSig)
+					mentions.render(a, pal, pane, tab, t, t.Provider, expandHome(t.WorktreePath))
 				})
 
 				surface := components.ComposerSurface(pal).
@@ -4360,8 +4411,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					OnFileDrop(func(dropped []string) {
 						dragOverSig.Set(false)
 						if len(dropped) > 0 {
-							a.addAttachmentPathsToTab(tab, dropped)
-							a.markChat()
+							a.addAttachmentPathsToTabAsync(tab, dropped)
 						}
 					}).
 					OnFileDragOver(func(over bool) {
@@ -4375,15 +4425,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					return agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) && surfaceSize.Get().Width < 560
 				}
 				surface.Children(func() {
-					ui.Show(dragOverSig, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-							ui.Text(func() string {
-								_ = a.sig.locale.Get()
-								return a.t("chat.dropToAttach")
-							}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-						})
-					})
+					a.renderComposerDropBanner(pal, dragOverSig)
 
 					ui.Dynamic(func() {
 						_ = a.sig.chatRev.Get()
@@ -4395,12 +4437,16 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 					a.renderQuoteDraft(pal, pane.ID+"-"+tab.ID, &tab.quote)
 					var area *ui.TextAreaElement
-					area = ui.TextAreaBase(a.goalEditorText(tab, t, composerSig)).
+					area = mentions.input(a, pal, tab, t).
 						Placeholder(func() string {
 							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
 							if agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) {
 								return a.t("goal.placeholder")
+							}
+							_ = tab.quote.signal().Get()
+							if prediction := a.composerPrediction(tab, t); prediction != "" {
+								return a.tf("chat.prediction", map[string]any{"text": prediction})
 							}
 							switch {
 							case func() bool { r, _ := threadActiveRun(t); return r && !t.monitoringTasks() }():
@@ -4425,8 +4471,14 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							return ok
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
-							if a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
+							if mentions.handle(k) || a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
+							}
+							if k.Key == ui.KeyTab && k.Mods == 0 && composerSig.Peek() == "" {
+								if prediction := a.composerPrediction(tab, t); prediction != "" {
+									area.ReplaceText(0, 0, prediction)
+									return true
+								}
 							}
 							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && tab.quote.signal().Peek().id == "" {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
@@ -4474,9 +4526,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							})
 						}
 					})
-					area.Key("comp-"+tab.ID).
+					area.Key("comp-" + tab.ID).
 						Label(a.t("chat.composerPlaceholder")).
-						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						a.trackChat(&t.turnRev)

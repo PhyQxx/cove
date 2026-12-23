@@ -127,6 +127,22 @@ func acpWorkerSignature(provider Provider, binPath, worktreePath string, args, e
 	}, "\x1f")
 }
 
+// acpMCPServersSignature hashes the normalized ACP mcpServers payload so any
+// MCP addition, removal, edit, or refreshed auth header invalidates a warm
+// pooled worker and reloads the resumed session with the updated tool list.
+func acpMCPServersSignature(servers []map[string]any) string {
+	normalized := acpMCPServers(servers)
+	if len(normalized) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return fmt.Sprintf("mcp-err:%v", err)
+	}
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("mcp:%x", sum)
+}
+
 type acpTurnSink struct {
 	mu          sync.RWMutex
 	onUpdate    func(acpMessage)
@@ -192,6 +208,7 @@ type acpPersistentWorker struct {
 
 	commands acpCommandSet
 	session  atomic.Pointer[acpSessionResult]
+	timers   atomic.Pointer[SessionTimers]
 	modeMu   sync.Mutex
 	lastMode string
 	canSteer bool
@@ -236,6 +253,12 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 	go func() {
 		defer ioWG.Done()
 		defer close(w.stdoutEOF)
+		defer func() {
+			if timers := w.timers.Load(); timers != nil {
+				timers.pending = nil
+				timers.replace(nil)
+			}
+		}()
 		scanLines(stdout, func(line string) {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -270,12 +293,19 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 				return
 			}
 			if msg.Method != "" {
-				if msg.Method == "session/update" || msg.Method == "_kiro.dev/commands/available" {
+				if msg.Method == "session/update" || msg.Method == "_kiro.dev/commands/available" || msg.Method == qwenActiveWork {
 					w.sink.mu.RLock()
 					fn := w.sink.onUpdate
 					w.sink.mu.RUnlock()
 					if fn != nil {
 						fn(msg)
+					} else if timers := w.timers.Load(); timers != nil && msg.Method == "session/update" {
+						// A session can wake up while the worker is between user turns.
+						var env acpUpdateEnvelope
+						var upd acpUpdate
+						if json.Unmarshal(msg.Params, &env) == nil && json.Unmarshal(env.Update, &upd) == nil {
+							timers.update(env.SessionID, upd)
+						}
 					}
 				}
 				return
@@ -475,8 +505,11 @@ func startACPWithPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
-	if !pooled && !supportsACPCLISessions(req.Provider) {
+	// Ephemeral/NoTools turns (e.g. background memory distillation) must never
+	// reuse or evict an interactive warm worker sharing the same ThreadID.
+	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession && !req.Ephemeral && !req.NoTools
+	monitorOpenCode := req.Provider == ProviderOpenCode && req.MonitorTasks
+	if !pooled && !supportsACPCLISessions(req.Provider) && !monitorOpenCode {
 		return startACP(ctx, binPath, cfg, req, onEvent)
 	}
 	if strings.TrimSpace(cfg.Label) == "" {
@@ -506,6 +539,18 @@ func startACPWithPool(
 		env := sha256.Sum256([]byte(strings.Join(req.Environment, "\x00")))
 		sig += fmt.Sprintf("\x1f%x", env)
 	}
+	if mcpSig := acpMCPServersSignature(req.MCPServers); mcpSig != "" {
+		// ACP passes mcpServers on session/new and session/resume rather than
+		// CLI argv; hash them into sig so MCP changes recycle the warm worker.
+		sig += "\x1f" + mcpSig
+	}
+	if cfg.SendAddDirs {
+		if extra := cleanUniqueDirs(req.AddDirs); len(extra) > 0 {
+			// Providers that pass additionalDirectories via session RPC also need
+			// worker recycling when AddDirs changes.
+			sig += "\x1fadd-dirs:" + strings.Join(extra, "\x00")
+		}
+	}
 	var worker *acpPersistentWorker
 	if pooled {
 		worker = pool.checkout(req.ThreadID, sig)
@@ -534,6 +579,14 @@ func startACPWithPool(
 		faultCh         = make(chan error, 1)
 	)
 	mimoDrain := newMiMoCodeDrain(req.Provider)
+	tasks := newACPTasks(req)
+	var background openCodeTasks
+	if monitorOpenCode {
+		background.ctx = runCtx
+		background.api = openCodeTaskAPI(req, binPath)
+		background.prompts = make(chan []map[string]any)
+		background.started = time.Now().UnixMilli()
+	}
 
 	var cancelOnce sync.Once
 	var checkedIn atomic.Bool
@@ -608,6 +661,12 @@ func startACPWithPool(
 		}
 
 		handleUpdate := func(msg acpMessage) {
+			if msg.Method == qwenActiveWork {
+				if session := worker.session.Load(); tasks != nil && req.Provider == ProviderQwen && session != nil && !suppressUpdates.Load() {
+					tasks.qwen.observe(session.SessionID, msg.Params)
+				}
+				return
+			}
 			if msg.Method == "_kiro.dev/commands/available" {
 				if req.Provider == ProviderKiro {
 					worker.commands.kiroAvailable(msg.Params, emit)
@@ -631,7 +690,7 @@ func startACPWithPool(
 				upd.SessionUpdate != "available_commands_update" {
 				return
 			}
-			if supportsACPCLISessions(req.Provider) {
+			if supportsACPCLISessions(req.Provider) || monitorOpenCode {
 				sid := req.SessionID
 				if active := worker.session.Load(); active != nil && !replaying {
 					sid = active.SessionID
@@ -639,6 +698,17 @@ func startACPWithPool(
 				if sid != "" && env.SessionID != sid {
 					return
 				}
+			}
+			if active := worker.session.Load(); tasks != nil && active != nil && !replaying {
+				if env.SessionID != "" && env.SessionID != active.SessionID {
+					return
+				}
+				if env.SessionID == active.SessionID {
+					defer tasks.observe(upd)
+				}
+			}
+			if timers := worker.timers.Load(); timers != nil && !replaying {
+				timers.update(env.SessionID, upd)
 			}
 			if mimoDrain != nil {
 				defer mimoDrain.received()
@@ -655,8 +725,13 @@ func startACPWithPool(
 					emit(Event{Kind: EventThinking, Text: txt})
 				}
 			case "agent_message_chunk":
-				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
-					emit(Event{Kind: EventText, Text: txt})
+				if txt := acpMessageText(upd.Content, upd.Text); txt != "" {
+					if tasks != nil && req.Provider == ProviderQwen {
+						txt = tasks.qwen.message(env.Update, txt)
+					}
+					if txt != "" {
+						emit(Event{Kind: EventText, Text: txt})
+					}
 				}
 				emitImages(extractContentImages(upd.Content))
 			case "plan":
@@ -717,6 +792,9 @@ func startACPWithPool(
 				}
 			case "tool_call", "tool_call_update":
 				processACPToolUpdate(&toolsMu, tools, upd, formatTool, emit, emitImages)
+				if tool := tools[upd.ToolCallID]; monitorOpenCode && tool != nil && upd.Meta.Child.ID == "" {
+					background.observe(upd, firstNonEmpty(tool.command, tool.title, tool.label))
+				}
 			}
 		}
 
@@ -857,7 +935,14 @@ func startACPWithPool(
 				return err
 			}
 			worker.commitSessionSetup(session, &configured)
-			emit(Event{Kind: EventSession, SessionID: sid})
+			sessionEvent := Event{Kind: EventSession, SessionID: sid}
+			if req.Provider == ProviderQwen || req.Provider == ProviderAntigravity {
+				if timers := worker.timers.Load(); timers == nil || timers.session != sid {
+					worker.timers.Store(&SessionTimers{provider: req.Provider, session: sid, done: worker.stdoutEOF})
+				}
+				sessionEvent.SessionTimers = worker.timers.Load()
+			}
+			emit(sessionEvent)
 			titles.bind(sid, "", emit)
 			goals.bind(sid, emit)
 			worker.commands.bind(sid, modes, emit)
@@ -967,6 +1052,14 @@ func startACPWithPool(
 				}
 			}
 			if doneEvent.Outcome == "" {
+				if err := tasks.wait(runCtx, worker.stdoutEOF, worker.session.Load(), req, cfg, targetMode, worker.callRPC, mimoDrain, emit); err != nil {
+					return err
+				}
+				if monitorOpenCode {
+					if err := background.wait(runCtx, req, sid, worker, emit); err != nil {
+						return fmt.Errorf("OpenCode background tasks: %w", err)
+					}
+				}
 				emit(Event{Kind: EventTurnCompleted})
 			}
 			return nil
@@ -1010,14 +1103,38 @@ func startACPWithPool(
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithTaskStop(func(id string) bool {
+			session := worker.session.Load()
+			if !monitorOpenCode || session == nil || runCtx.Err() != nil {
+				return false
+			}
+			ctx, cancel := context.WithTimeout(runCtx, 10*time.Second)
+			defer cancel()
+			return background.stop(ctx, session.SessionID, id, func(child string) bool {
+				// OpenCode's session/close interrupts the named child on the owning ACP server.
+				resp, err := worker.callRPC(ctx, "session/close", map[string]string{"sessionId": child})
+				return err == nil && resp.Error == nil
+			})
+		}).
 		WithSteer(func(prompt string, images []string) bool {
+			if tasks.canSteer() {
+				return tasks.steer(runCtx, prompt, images)
+			}
+			if background.ready.Load() {
+				select {
+				case background.prompts <- buildACPPromptBlocks(prompt, images):
+					return true
+				case <-runCtx.Done():
+					return false
+				}
+			}
 			steeringMu.Lock()
 			defer steeringMu.Unlock()
 			sid := steeringSession.Load()
 			return sid != nil && worker.steer(steeringCtx, *sid, prompt, images)
 		}).
 		WithSteerCheck(func() bool {
-			return steeringSession.Load() != nil && steeringCtx.Err() == nil
+			return tasks.canSteer() || background.ready.Load() || (steeringSession.Load() != nil && steeringCtx.Err() == nil)
 		}), nil
 }
 

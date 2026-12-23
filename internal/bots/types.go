@@ -45,6 +45,12 @@ const (
 	ConnectorNetlify    ConnectorKind = "netlify"
 	ConnectorGitLab     ConnectorKind = "gitlab"
 	ConnectorContext7   ConnectorKind = "context7"
+	ConnectorDeepWiki   ConnectorKind = "deepwiki"
+	ConnectorTavily     ConnectorKind = "tavily"
+	ConnectorLearn      ConnectorKind = "microsoft-learn"
+	ConnectorFigma      ConnectorKind = "figma"
+	ConnectorPlaywright ConnectorKind = "playwright"
+	ConnectorFeishuDocs ConnectorKind = "feishu-docs"
 	ConnectorSlack      ConnectorKind = "slack"
 	ConnectorSentry     ConnectorKind = "sentry"
 	ConnectorDatadog    ConnectorKind = "datadog"
@@ -308,18 +314,45 @@ func NormalizeConnectorIDs(conns []ConnectorConfig) {
 
 // BotChat represents one conversation lane under a Bot (Home or external channel thread).
 type BotChat struct {
-	ID                 string       `json:"id"`
-	Title              string       `json:"title"`
-	Origin             string       `json:"origin"` // "Home", "Feishu", "Telegram", "Webhook", "Slack", ...
-	ChannelLabel       string       `json:"channel_label,omitempty"`
-	ExternalKey        string       `json:"external_key,omitempty"`
-	SessionID          string       `json:"session_id,omitempty"` // CLI agent session ID for multi-turn resume
-	ThreadID           string       `json:"thread_id,omitempty"`  // optional link to live coveui/core Thread
-	LastDistilledMsgID string       `json:"last_distilled_msg_id,omitempty"`
-	LastUserMsgAt      time.Time    `json:"last_user_msg_at,omitempty"`
-	HandoverSummary    string       `json:"handover_summary,omitempty"`
-	Messages           []BotMessage `json:"messages,omitempty"`
-	UpdatedAt          time.Time    `json:"updated_at"`
+	ID                     string       `json:"id"`
+	Title                  string       `json:"title"`
+	Origin                 string       `json:"origin"` // "Home", "Feishu", "Telegram", "Webhook", "Slack", ...
+	ChannelLabel           string       `json:"channel_label,omitempty"`
+	ExternalKey            string       `json:"external_key,omitempty"`
+	SessionID              string       `json:"session_id,omitempty"` // CLI agent session ID for multi-turn resume
+	SessionCacheGeneration string       `json:"session_cache_generation,omitempty"`
+	ThreadID               string       `json:"thread_id,omitempty"` // optional link to live coveui/core Thread
+	LastDistilledMsgID     string       `json:"last_distilled_msg_id,omitempty"`
+	LastUserMsgAt          time.Time    `json:"last_user_msg_at,omitempty"`
+	HandoverSummary        string       `json:"handover_summary,omitempty"`
+	Messages               []BotMessage `json:"messages,omitempty"`
+	UpdatedAt              time.Time    `json:"updated_at"`
+}
+
+func (m BotMessage) IsLocalRequest() bool {
+	return m.Kind == "user" && m.Sender == "Owner · Cove" && m.Channel == "" && !strings.HasPrefix(m.ID, "in-")
+}
+
+// EditableMessageIndex limits replacement to a local request and its own reply.
+// A reset, automation, approval or other delivery must never be truncated.
+func (c BotChat) EditableMessageIndex() int {
+	i := len(c.Messages) - 1
+	if i >= 0 && c.Messages[i].Kind == "assistant" {
+		reply := c.Messages[i]
+		trigger, _, _ := reply.ResolveTrigger(reply.Text)
+		if reply.Streaming || trigger != "" || reply.ItemRef != "" || reply.WorkerRef != "" || reply.Channel != "" {
+			return -1
+		}
+		i--
+	}
+	if i < 0 {
+		return -1
+	}
+	m := c.Messages[i]
+	if !m.IsLocalRequest() || (strings.TrimSpace(m.Text) == "" && len(m.Attachments) == 0) {
+		return -1
+	}
+	return i
 }
 
 // EffectiveLastUserMsgAt returns the timestamp of the most recent real user message
@@ -1122,7 +1155,7 @@ type SharedConnectorProfile struct {
 // entries stay scoped to their own Bot to avoid polling/routing conflicts.
 func IsReusableConnectorKind(kind ConnectorKind) bool {
 	switch kind {
-	case "", ConnectorWebhook, ConnectorTelegram, ConnectorFeishu, ConnectorMCP:
+	case "", ConnectorWebhook, ConnectorTelegram, ConnectorFeishu, ConnectorFeishuDocs, ConnectorPlaywright, ConnectorMCP:
 		return false
 	default:
 		return true
@@ -2065,12 +2098,14 @@ type ConnectorMCPServerPreset struct {
 // ConnectorMeta describes one entry in the connector catalog.
 type ConnectorMeta struct {
 	Kind          ConnectorKind
-	Category      string // "coding" | "messaging" | "monitoring" | "docs" | "email" | "support" | "composio" | "custom"
+	Category      string
 	Group         string // legacy grouping: "chat" | "dev" | "tools"
 	Name          string
 	Desc          string
 	Transport     string
 	DefaultMCPURL string
+	StdioCommand  string // Preinstalled local MCP executable, never a shell command.
+	StdioArgs     []string
 	MCPPresets    []ConnectorMCPServerPreset // Multi-endpoint official MCP servers (e.g. Google Gmail/Calendar/Drive)
 	AuthHeader    string                     // Static API key HTTP header name (e.g. "x-api-key"); empty defaults to Authorization: Bearer
 	SetupURL      string                     // Direct URL to the provider's console, token, or MCP setup page
@@ -2081,7 +2116,7 @@ type ConnectorMeta struct {
 	NativeLive    bool // true when pure-Go live transport or direct MCP URL is wired
 }
 
-// ConnectorCatalog returns the full 25-app connector directory (direct local
+// ConnectorCatalog returns the connector directory (direct local
 // MCP servers + native Telegram/Feishu/Webhook transports, zero cloud relay).
 func ConnectorCatalog() []ConnectorMeta {
 	return []ConnectorMeta{
@@ -2110,7 +2145,7 @@ func ConnectorCatalog() []ConnectorMeta {
 		},
 		{
 			Kind:          ConnectorVercel,
-			Category:      "coding",
+			Category:      "monitoring",
 			Group:         "dev",
 			Name:          "Vercel",
 			Desc:          "Inspect deployments & read logs",
@@ -2133,7 +2168,7 @@ func ConnectorCatalog() []ConnectorMeta {
 		},
 		{
 			Kind:          ConnectorCloudflare,
-			Category:      "coding",
+			Category:      "monitoring",
 			Group:         "dev",
 			Name:          "Cloudflare",
 			Desc:          "Manage Workers, DNS & account resources",
@@ -2163,7 +2198,7 @@ func ConnectorCatalog() []ConnectorMeta {
 		},
 		{
 			Kind:          ConnectorSupabase,
-			Category:      "coding",
+			Category:      "data",
 			Group:         "dev",
 			Name:          "Supabase",
 			Desc:          "Query databases & manage projects",
@@ -2185,7 +2220,7 @@ func ConnectorCatalog() []ConnectorMeta {
 		},
 		{
 			Kind:          ConnectorNeon,
-			Category:      "coding",
+			Category:      "data",
 			Group:         "dev",
 			Name:          "Neon",
 			Desc:          "Run SQL & manage Postgres branches",
@@ -2216,7 +2251,7 @@ func ConnectorCatalog() []ConnectorMeta {
 		},
 		{
 			Kind:          ConnectorNetlify,
-			Category:      "coding",
+			Category:      "monitoring",
 			Group:         "dev",
 			Name:          "Netlify",
 			Desc:          "Deploy sites & inspect builds",
@@ -2277,6 +2312,44 @@ func ConnectorCatalog() []ConnectorMeta {
 			AuthMode:      ConnectorAuthNone,
 			HowToAsk:      "Loaded automatically as a library docs tool",
 			NativeLive:    true,
+		},
+		{
+			Kind: ConnectorDeepWiki, Category: "research", Group: "dev", Name: "DeepWiki",
+			Desc: "Ask questions about public GitHub repositories", Transport: "HTTPS MCP",
+			DefaultMCPURL: "https://mcp.deepwiki.com/mcp", AuthMode: ConnectorAuthNone,
+			SetupURL: "https://docs.devin.ai/work-with-devin/deepwiki-mcp", NativeLive: true,
+		},
+		{
+			Kind: ConnectorTavily, Category: "research", Group: "tools", Name: "Tavily",
+			Desc: "Search the web and extract page content", Transport: "HTTPS MCP · OAuth",
+			DefaultMCPURL: "https://mcp.tavily.com/mcp/", AuthMode: ConnectorAuthOAuth,
+			SetupURL: "https://docs.tavily.com/documentation/mcp", NativeLive: true,
+		},
+		{
+			Kind: ConnectorLearn, Category: "research", Group: "dev", Name: "Microsoft Learn",
+			Desc: "Find Microsoft documentation and code samples", Transport: "HTTPS MCP",
+			DefaultMCPURL: "https://learn.microsoft.com/api/mcp", AuthMode: ConnectorAuthNone,
+			SetupURL: "https://learn.microsoft.com/en-us/training/support/mcp", NativeLive: true,
+		},
+		{
+			Kind: ConnectorFigma, Category: "design", Group: "dev", Name: "Figma",
+			Desc: "Read designs with the Figma desktop MCP server enabled", Transport: "HTTP MCP · localhost",
+			DefaultMCPURL: "http://127.0.0.1:3845/mcp", AuthMode: ConnectorAuthNone,
+			SetupURL: "https://developers.figma.com/docs/figma-mcp-server/local-server-installation/", NativeLive: true,
+		},
+		{
+			Kind: ConnectorPlaywright, Category: "design", Group: "dev", Name: "Playwright",
+			Desc: "Test pages in an isolated browser session", Transport: "MCP · stdio",
+			StdioCommand: "playwright-mcp", StdioArgs: []string{"--isolated"}, AuthMode: ConnectorAuthNone,
+			SetupURL: "https://github.com/microsoft/playwright-mcp", NativeLive: true,
+		},
+		{
+			Kind: ConnectorFeishuDocs, Category: "docs", Group: "tools", Name: "Feishu Docs MCP",
+			Desc: "Read shared Feishu documents and wiki nodes", Transport: "MCP · stdio",
+			StdioCommand: "lark-mcp", AuthMode: ConnectorAuthToken,
+			// Keep the app identity read-only at the tool layer, independent of the messaging channel.
+			StdioArgs: []string{"mcp", "--token-mode", "tenant_access_token", "-t", "docx.v1.document.rawContent,wiki.v2.space.getNode"},
+			SetupURL:  "https://github.com/larksuite/lark-openapi-mcp", NativeLive: true,
 		},
 		{
 			Kind:          ConnectorSlack,
@@ -2346,7 +2419,7 @@ func ConnectorCatalog() []ConnectorMeta {
 		},
 		{
 			Kind:          ConnectorPostHog,
-			Category:      "monitoring",
+			Category:      "data",
 			Group:         "dev",
 			Name:          "PostHog",
 			Desc:          "Query product analytics & feature flags",

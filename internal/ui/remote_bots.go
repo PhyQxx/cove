@@ -47,10 +47,8 @@ type remoteBotsState struct {
 	composerDraft    *ui.Signal[string]
 	composerDraftKey string
 	composerDrafts   map[string]string
-	soulDraft        *ui.Signal[string]
-	soulDraftBot     string
-	hbDraft          *ui.Signal[string]
-	hbDraftBot       string
+	soulDraft        botFileDraft
+	hbDraft          botFileDraft
 	newUserDraft     *ui.Signal[string]
 	memory           botMemoryState
 	tidyBusy         bool
@@ -121,8 +119,6 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			inspectorTab:      ui.NewSignal(botInspHome),
 			memoryFileTab:     ui.NewSignal(botMemSoul),
 			composerDraft:     ui.NewSignal(""),
-			soulDraft:         ui.NewSignal(""),
-			hbDraft:           ui.NewSignal(""),
 			newUserDraft:      ui.NewSignal(""),
 			scrollStates:      map[string]*ui.ScrollState{},
 			forceScroll:       map[string]bool{},
@@ -424,14 +420,6 @@ func (rb *remoteBotsState) applySnapshot(snap remote.BotsSnapshot) {
 		rb.composerDraftKey = rb.currentComposerKey()
 	} else {
 		rb.syncComposerDraft(rb.currentComposerKey())
-	}
-	if rb.soulDraftBot != cur.ID {
-		rb.soulDraftBot = cur.ID
-		rb.soulDraft.Set(cur.Soul)
-	}
-	if rb.hbDraftBot != cur.ID {
-		rb.hbDraftBot = cur.ID
-		rb.hbDraft.Set(cur.Heartbeat)
 	}
 	bumpSig(rb.rev)
 }
@@ -982,10 +970,6 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 							s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
 						).OnClick(func() {
 							rb.selectChat(b.ID, firstChat)
-							rb.soulDraftBot = b.ID
-							rb.soulDraft.Set(b.Soul)
-							rb.hbDraftBot = b.ID
-							rb.hbDraft.Set(b.Heartbeat)
 							bumpSig(rb.rev)
 						})
 						if selected {
@@ -1356,7 +1340,7 @@ func (r *remoteWorkspace) renderRemoteBotAssistantTail(pal components.Palette, r
 		}
 	}
 	if !m.Streaming && strings.TrimSpace(fullBodyText) != "" {
-		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, fullBodyText, false)
+		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, fullBodyText, nil)
 	}
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
@@ -1400,7 +1384,7 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			s.Width(s.Fill), s.Padding(10, 14), s.Radius(14), s.Background(pal.DangerBg),
 			s.BorderWidth(1), s.BorderColor(pal.Danger), s.Gap(8), s.Align(s.Start),
 		).Children(func() {
-			ui.Icon(icons.shield).Style(s.FontSize(14), s.TextColor(pal.Danger), s.NoShrink(true))
+			ui.Icon(icons.shield).Style(s.FontSize(14), s.TextColor(pal.Danger), s.AlignSelf(s.Start), s.NoShrink(true))
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 				ui.Text(a.t("bots.blockedTitle")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
 				if !m.CanApproveSender() {
@@ -1441,7 +1425,7 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			).Children(func() {
 				ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Text))
 			})
-			a.renderBotMessageCopyAction(pal, "rb-u-"+m.ID, m.Text, true)
+			a.renderBotUserActions(pal, "rb-u-"+m.ID, m.Text, nil)
 		})
 	default:
 		ui.Column().Key("rb-amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -1642,7 +1626,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 							return true
 						}).
 						Key("rb-composer-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						rb.rev.Get()
@@ -1800,7 +1784,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 							return false
 						}).
 						Key("rb-wk-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
 						ui.Dynamic(func() {
 							rb.rev.Get()
@@ -1903,7 +1887,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 							return false
 						}).
 						Key("rb-grp-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 						ui.Dynamic(func() {
 							rb.rev.Get()
@@ -2205,7 +2189,7 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 		switch tab {
 		case botMemSoul, botMemHeartbeat:
 			heartbeat := tab == botMemHeartbeat
-			key, name, draft := "rb-soul-", "SOUL.md", rb.soulDraft
+			key, name, draft := "rb-soul-", "SOUL.md", &rb.soulDraft
 			storedFn := func() string {
 				rb.rev.Get()
 				if cur := rb.botByID(botID); cur != nil {
@@ -2214,7 +2198,7 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 				return ""
 			}
 			if heartbeat {
-				key, name, draft = "rb-hb-", "HEARTBEAT.md", rb.hbDraft
+				key, name, draft = "rb-hb-", "HEARTBEAT.md", &rb.hbDraft
 				storedFn = func() string {
 					rb.rev.Get()
 					if cur := rb.botByID(botID); cur != nil {

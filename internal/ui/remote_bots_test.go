@@ -35,6 +35,7 @@ func (fakeRemoteBotRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 }
 
 func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	cases := []struct {
 		name   string
 		dark   bool
@@ -211,6 +212,18 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Advance(250 * time.Millisecond)
+			path := filepath.Join(mgr.Store().BotDir(remoteBot.Slug), "SOUL.md")
+			if err := os.WriteFile(path, []byte("External mock role\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A concurrent snapshot request may have already picked up the edit.
+			mgr.SyncAllSidecars()
+			if got := mgr.Soul(remoteBot.ID); got != "External mock role" {
+				t.Fatalf("unexpected remote SOUL.md content: %q", got)
+			}
+			frameUntil(t, tester, "external SOUL change reached remote editor", func() bool {
+				return r.bots.soulDraft.Peek() == "External mock role"
+			})
 			if err := tester.Click("MEMORY"); err != nil {
 				t.Fatal(err)
 			}
@@ -294,6 +307,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 }
 
 func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(true, "zh-Hans")
 
 	tmp := t.TempDir()
@@ -1090,6 +1104,7 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 }
 
 func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
+	mockCLIPath(t, ProviderClaude, ProviderCodex)
 	for _, tc := range []struct {
 		name   string
 		dark   bool
@@ -1232,6 +1247,7 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 }
 
 func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(true, "zh-Hans")
 
 	tmp := t.TempDir()
@@ -1316,13 +1332,24 @@ func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
 	if !strings.Contains(turn2.prompt, "remote ui task 2") {
 		t.Fatalf("expected auto-drained remote turn2 'remote ui task 2', got %q", turn2.prompt)
 	}
+	// Between runs the host can briefly report an empty queue and no active run.
+	frameUntil(t, tester, "remote second turn active", func() bool {
+		return rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
+	})
 	close(turn2.release)
-	frameUntil(t, tester, "remote queue drained", func() bool {
-		return !rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
+	// The queue can look idle between turns while the second reply is still being persisted.
+	frameUntil(t, tester, "second remote turn finished and queue drained", func() bool {
+		select {
+		case <-turn2.done:
+			return !rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
+		default:
+			return false
+		}
 	})
 }
 
 func TestRemoteBotsTitleBarInsets(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	for _, tc := range []struct {
 		name   string
 		dark   bool
@@ -1426,6 +1453,7 @@ func TestRemoteBotsTitleBarInsets(t *testing.T) {
 }
 
 func TestRemoteBotComposerDraftIsolatedAcrossViews(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(false, "en")
 
 	tmp := t.TempDir()

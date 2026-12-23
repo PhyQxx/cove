@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"cove/internal/process"
@@ -72,7 +73,13 @@ func (m *Manager) beginEdit(sidecarBots ...string) error {
 	// affected files under that same lock before a full save or sidecar edit.
 	for _, id := range sidecarBots {
 		if b := m.findBotLocked(id); b != nil {
-			if _, err := m.store.refreshSidecars(b); err != nil {
+			changed, connChanged, err := m.store.refreshSidecars(b)
+			// Failed or no-op edits can return without notifying subscribers.
+			m.sidecarsPending = m.sidecarsPending || changed
+			if connChanged {
+				m.reconcilePending = true
+			}
+			if err != nil {
 				m.endEdit()
 				return err
 			}
@@ -125,7 +132,8 @@ func (m *Manager) SyncWorkspace() bool {
 		}
 		f.Close()
 	}
-	pending := m.reconcilePending
+	reconcile := changed || m.reconcilePending
+	changed = reconcile || m.sidecarsPending
 	m.reconcilePending = false
 	deliveries := m.deliveries
 	m.deliveries = nil
@@ -136,19 +144,42 @@ func (m *Manager) SyncWorkspace() bool {
 	if err != nil {
 		log.Printf("sync bots workspace: %v", err)
 	}
-	if changed || pending {
+	if reconcile {
 		m.reconcileConnectors()
+	}
+	if changed {
 		m.notifyChange()
 	}
-	return changed || pending
+	return changed
+}
+
+func (m *Manager) trackLocalStreamLocked(msgID string, streaming bool) {
+	if msgID == "" {
+		return
+	}
+	if streaming {
+		if m.localStreams == nil {
+			m.localStreams = make(map[string]struct{})
+		}
+		m.localStreams[msgID] = struct{}{}
+	} else {
+		delete(m.localStreams, msgID)
+	}
 }
 
 func (m *Manager) restoreStreams(loaded []*Bot, groups []BotGroup) {
+	if len(m.localStreams) == 0 {
+		return
+	}
 	streams := map[string]BotMessage{}
 	collect := func(msgs []BotMessage) {
 		for _, msg := range msgs {
+			// Only restore streams owned by this Manager instance so peer reloads
+			// never overwrite updates persisted by another process.
 			if msg.Streaming {
-				streams[msg.ID] = msg
+				if _, owned := m.localStreams[msg.ID]; owned {
+					streams[msg.ID] = msg
+				}
 			}
 		}
 	}
@@ -191,6 +222,15 @@ func (m *Manager) Revision() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.revision
+}
+
+// ChangeToken combines workspace revision and goal-sidecar edits so attached
+// desktop observers wake the resident daemon after goal changes without pulsing
+// on every unpersisted streaming token.
+func (m *Manager) ChangeToken() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revision + ":" + strconv.FormatUint(m.goalChangeSeq, 10)
 }
 
 type delivery struct {

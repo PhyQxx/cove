@@ -119,6 +119,42 @@ func (a *App) addAttachmentPathsToTab(tab *ChatTab, paths []string) int {
 	return a.commitPreparedAttachments(tab, prepareAttachmentsFromPaths(paths))
 }
 
+func (a *App) addAttachmentPathsToTabAsync(tab *ChatTab, paths []string) {
+	if tab == nil || len(paths) == 0 {
+		return
+	}
+	if a.Win != nil {
+		copied := slices.Clone(paths)
+		go func() {
+			prepared := prepareAttachmentsFromPaths(copied)
+			if len(prepared) == 0 {
+				return
+			}
+			a.postOnUI(func() {
+				if a.commitPreparedAttachments(tab, prepared) > 0 {
+					a.markChat()
+				}
+			})
+		}()
+		return
+	}
+	if a.addAttachmentPathsToTab(tab, paths) > 0 {
+		a.markChat()
+	}
+}
+
+func (a *App) renderComposerDropBanner(pal components.Palette, dragOverSig *ui.Signal[bool]) {
+	ui.Show(dragOverSig, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+			ui.Text(func() string {
+				_ = a.sig.locale.Get()
+				return a.t("chat.dropToAttach")
+			}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+		})
+	})
+}
+
 // preparePastedPNG persists and decodes a pasted PNG off the UI thread.
 func preparePastedPNG(dir, id string, pngBytes []byte) (Attachment, bool) {
 	if len(pngBytes) == 0 {
@@ -176,18 +212,7 @@ func (a *App) handleComposerPaste(c *ui.Context, tab *ChatTab, text string) bool
 	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
 	if files, err := data.Files(); err == nil && len(files) > 0 {
 		if a.Win != nil {
-			copied := slices.Clone(files)
-			go func() {
-				prepared := prepareAttachmentsFromPaths(copied)
-				if len(prepared) == 0 {
-					return
-				}
-				a.postOnUI(func() {
-					if a.commitPreparedAttachments(tab, prepared) > 0 {
-						a.markChat()
-					}
-				})
-			}()
+			a.addAttachmentPathsToTabAsync(tab, files)
 			return true
 		}
 		if a.addAttachmentPathsToTab(tab, files) > 0 {
@@ -259,48 +284,60 @@ func (a *App) openAttachmentPickerForTab(tab *ChatTab) {
 	}()
 }
 
-func (a *App) commitPreparedBotAttachments(prepared []Attachment) int {
-	st := a.ensureBotsState()
+func (a *App) commitPreparedBotAttachments(draft *botDraft, prepared []Attachment) int {
 	if len(prepared) == 0 {
 		return 0
 	}
 	added := 0
 	for _, att := range prepared {
-		if slices.ContainsFunc(st.composerAttachments, func(existing Attachment) bool { return existing.Path == att.Path }) {
+		if slices.ContainsFunc(draft.composerAttachments, func(existing Attachment) bool { return existing.Path == att.Path }) {
 			continue
 		}
 		if att.ID == "" {
 			att.ID = a.nextID("batt")
 		}
-		st.composerAttachments = append(st.composerAttachments, att)
+		draft.composerAttachments = append(draft.composerAttachments, att)
 		added++
 	}
+	if added > 0 && a.bots.botDraft == draft {
+		a.markBots()
+	}
 	return added
+}
+
+func (a *App) addBotAttachmentPaths(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	draft := a.ensureBotsState().botDraft
+	if a.Win != nil {
+		copied := slices.Clone(paths)
+		go func() {
+			prepared := prepareAttachmentsFromPaths(copied)
+			if len(prepared) == 0 {
+				return
+			}
+			a.postOnUI(func() {
+				a.commitPreparedBotAttachments(draft, prepared)
+			})
+		}()
+		return
+	}
+	a.commitPreparedBotAttachments(draft, prepareAttachmentsFromPaths(paths))
 }
 
 func (a *App) handleBotComposerPaste(c *ui.Context, text string) bool {
 	if c == nil {
 		return false
 	}
+	draft := a.ensureBotsState().botDraft
 	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
 	if files, err := data.Files(); err == nil && len(files) > 0 {
 		if a.Win != nil {
-			copied := slices.Clone(files)
-			go func() {
-				prepared := prepareAttachmentsFromPaths(copied)
-				if len(prepared) == 0 {
-					return
-				}
-				a.postOnUI(func() {
-					if a.commitPreparedBotAttachments(prepared) > 0 {
-						a.markBots()
-					}
-				})
-			}()
+			a.addBotAttachmentPaths(files)
 			return true
 		}
-		if a.commitPreparedBotAttachments(prepareAttachmentsFromPaths(files)) > 0 {
-			a.markBots()
+		if a.commitPreparedBotAttachments(draft, prepareAttachmentsFromPaths(files)) > 0 {
 			return true
 		}
 	}
@@ -317,17 +354,13 @@ func (a *App) handleBotComposerPaste(c *ui.Context, text string) bool {
 						return
 					}
 					a.postOnUI(func() {
-						st := a.ensureBotsState()
-						st.composerAttachments = append(st.composerAttachments, att)
-						a.markBots()
+						a.commitPreparedBotAttachments(draft, []Attachment{att})
 					})
 				}()
 				return true
 			}
 			if att, ok := preparePastedPNG(a.attachmentsCacheDir(), a.nextID("bimg"), pngBytes); ok {
-				st := a.ensureBotsState()
-				st.composerAttachments = append(st.composerAttachments, att)
-				a.markBots()
+				a.commitPreparedBotAttachments(draft, []Attachment{att})
 				return true
 			}
 		}
@@ -336,12 +369,11 @@ func (a *App) handleBotComposerPaste(c *ui.Context, text string) bool {
 }
 
 func (a *App) openBotAttachmentPicker() {
+	draft := a.ensureBotsState().botDraft
 	if a.pickFilesFunc != nil {
 		paths, err := a.pickFilesFunc()
 		if err == nil && len(paths) > 0 {
-			if a.commitPreparedBotAttachments(prepareAttachmentsFromPaths(paths)) > 0 {
-				a.markBots()
-			}
+			a.commitPreparedBotAttachments(draft, prepareAttachmentsFromPaths(paths))
 		}
 		return
 	}
@@ -360,9 +392,7 @@ func (a *App) openBotAttachmentPicker() {
 			return
 		}
 		a.postOnUI(func() {
-			if a.commitPreparedBotAttachments(prepared) > 0 {
-				a.markBots()
-			}
+			a.commitPreparedBotAttachments(draft, prepared)
 		})
 	}()
 }

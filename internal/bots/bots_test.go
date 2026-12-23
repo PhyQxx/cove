@@ -934,6 +934,155 @@ func TestMCPOAuthScopePriorityPathInsertionAndLocalCLIConnector(t *testing.T) {
 	}
 }
 
+func TestBotMCPPresets(t *testing.T) {
+	secrets := NewMemorySecretStore()
+	mgr, err := NewManager(t.TempDir(), secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "Research", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, endpoint string }{
+		{"deepwiki", "https://mcp.deepwiki.com/mcp"},
+		{"microsoft-learn", "https://learn.microsoft.com/api/mcp"},
+		{"figma", "http://127.0.0.1:3845/mcp"},
+		{"tavily", "https://mcp.tavily.com/mcp/"},
+		{"playwright", ""},
+		{"feishu-docs", ""},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			kind, ok := NormalizeConnectorKind(tc.kind)
+			if !ok || string(kind) != tc.kind {
+				t.Fatalf("missing preset %s", tc.kind)
+			}
+			cfg := ConnectorConfig{Kind: kind, Enabled: true}
+			secret := ""
+			if kind == "tavily" {
+				secret = "test-token"
+			}
+			if kind == "feishu-docs" {
+				cfg.Settings = map[string]string{"app_id": "cli_example"}
+				if _, err := mgr.ConfigureConnector(bot.ID, cfg, ""); err == nil {
+					t.Fatal("accepted missing app secret")
+				}
+				secret = "test-secret"
+			}
+			saved, err := mgr.ConfigureConnector(bot.ID, cfg, secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers := mgr.ResolveMCPServers(bot.ID)
+			if len(servers) != 1 {
+				t.Fatalf("servers: %v", servers)
+			}
+			s := servers[0]
+			if s["name"] != tc.kind {
+				t.Fatalf("unexpected server name: %v", s)
+			}
+			if tc.endpoint == "" && (saved.Settings["command"] != s["command"] || saved.Target != s["command"]) {
+				t.Errorf("missing local MCP command in tool list: %v", saved)
+			}
+			switch kind {
+			case "playwright":
+				if s["command"] != "playwright-mcp" || fmt.Sprint(s["args"]) != "[--isolated]" {
+					t.Fatalf("browser: %v", s)
+				}
+				// Customizing playwright args must also persist and be resolved.
+				pwUpdated, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:     kind,
+					Enabled:  true,
+					Settings: map[string]string{"args": "--isolated --headless"},
+				}, "")
+				if err != nil || pwUpdated.Settings["args"] != "--isolated --headless" {
+					t.Fatalf("playwright custom args: cfg=%v err=%v", pwUpdated, err)
+				}
+				if got := mgr.ResolveMCPServers(bot.ID); len(got) != 1 || fmt.Sprint(got[0]["args"]) != "[--isolated --headless]" {
+					t.Fatalf("resolved playwright custom args: %v", got)
+				}
+			case "feishu-docs":
+				changed := ConnectorConfig{Kind: kind, Settings: map[string]string{"app_id": "cli_other"}}
+				if _, err := mgr.ConfigureConnector(bot.ID, changed, ""); err == nil {
+					t.Error("changing the app ID must require its own secret even when disabled")
+				}
+				env, _ := s["env"].(map[string]string)
+				if s["command"] != "lark-mcp" || fmt.Sprint(s["args"]) != "[mcp --token-mode tenant_access_token -t docx.v1.document.rawContent,wiki.v2.space.getNode]" || env["APP_ID"] != "cli_example" || env["APP_SECRET"] != secret || strings.Contains(fmt.Sprint(saved), secret) {
+					t.Fatalf("docs: %v", s)
+				}
+				// Updating args without passing app_id (e.g. `cove bot tools add --kind feishu-docs --command lark-mcp --args ...`)
+				// must preserve the existing app_id and persist the custom args.
+				customArgs := "mcp --token-mode auto -t preset.doc.default,docx.v1.documentBlock.list"
+				updated, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:    kind,
+					Enabled: true,
+					Settings: map[string]string{
+						"command": "lark-mcp",
+						"args":    customArgs,
+					},
+				}, "")
+				if err != nil {
+					t.Fatalf("update feishu-docs custom args: %v", err)
+				}
+				if updated.Settings["app_id"] != "cli_example" || updated.Settings["args"] != customArgs {
+					t.Fatalf("expected app_id and custom args persisted, got %+v", updated.Settings)
+				}
+				// Updating without passing args (or toggling enabled) must preserve custom args.
+				toggled, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:     kind,
+					Enabled:  false,
+					Settings: map[string]string{"app_id": "cli_example"},
+				}, "")
+				if err != nil {
+					t.Fatalf("disable feishu-docs: %v", err)
+				}
+				if toggled.Settings["args"] != customArgs {
+					t.Fatalf("disabling wiped custom args: %q", toggled.Settings["args"])
+				}
+				toggled.Enabled = true
+				if _, err := mgr.ConfigureConnector(bot.ID, toggled, ""); err != nil {
+					t.Fatalf("re-enable feishu-docs: %v", err)
+				}
+				resolved := mgr.ResolveMCPServers(bot.ID)
+				if len(resolved) != 1 || fmt.Sprint(resolved[0]["args"]) != "[mcp --token-mode auto -t preset.doc.default,docx.v1.documentBlock.list]" {
+					t.Fatalf("expected resolved custom args, got %v", resolved)
+				}
+				// Clearing args explicitly resets to the catalog default.
+				resetCfg, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:    kind,
+					Enabled: true,
+					Settings: map[string]string{
+						"app_id": "cli_example",
+						"args":   "",
+					},
+				}, "")
+				if err != nil {
+					t.Fatalf("reset feishu-docs args: %v", err)
+				}
+				if resetCfg.Settings["args"] != "mcp --token-mode tenant_access_token -t docx.v1.document.rawContent,wiki.v2.space.getNode" {
+					t.Fatalf("expected default args after clear, got %q", resetCfg.Settings["args"])
+				}
+				if err := secrets.Delete(saved.SecretRef); err != nil {
+					t.Fatal(err)
+				}
+				if len(mgr.ResolveMCPServers(bot.ID)) != 0 {
+					t.Fatal("started without credentials")
+				}
+			default:
+				if s["url"] != tc.endpoint {
+					t.Fatalf("endpoint: %v", s)
+				}
+				if kind == "tavily" && s["headers"].(map[string]string)["Authorization"] != "Bearer test-token" {
+					t.Fatalf("headers: %v", s)
+				}
+			}
+			if err := mgr.RemoveConnector(bot.ID, kind); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestCloudflareMultiMCPPresetsResolution(t *testing.T) {
 	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
 	if err != nil {
@@ -1601,6 +1750,20 @@ func TestSharedStreamingAndDelivery(t *testing.T) {
 	if len(msgs) != 3 || msgs[1].Text != "draft" || !msgs[1].Streaming || updates != 1 {
 		t.Fatalf("stream or delivery lost: messages=%d deliveries=%d", len(msgs), updates)
 	}
+
+	// Once the owner persists Streaming=false, subsequent reloads must not revive Streaming=true,
+	// and a peer that never owned the stream must pick up the owner's finalized reply.
+	if err = m.UpdateChatMessage(b.ID, home, msg.ID, func(msg *BotMessage) {
+		msg.Text = "final answer"
+		msg.Streaming = false
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	peer.SyncWorkspace()
+	peerMsgs := peer.BotByID(b.ID).Chats[0].Messages
+	if len(peerMsgs) != 3 || peerMsgs[1].Text != "final answer" || peerMsgs[1].Streaming {
+		t.Fatalf("peer failed to observe finalized stream: %+v", peerMsgs)
+	}
 }
 
 func TestFeishuCallbackCannotImpersonateSender(t *testing.T) {
@@ -1647,6 +1810,132 @@ func TestSharedGoalNoticeSurvivesEdit(t *testing.T) {
 	disk, err := peer.Store().LoadBot(id)
 	if err != nil || len(disk.Chats[0].Messages) != 2 {
 		t.Fatal("lost goal notice", err)
+	}
+}
+
+func TestHeartbeatSidecarSync(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Mock checklist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.Store().BotDir(b.Slug), heartbeatFileName)
+	if err := os.WriteFile(path, []byte("- Mock check\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || m.BotByID(b.ID).Heartbeat != "- Mock check" {
+		t.Fatal("missed external heartbeat edit")
+	}
+	if m.SyncAllSidecars() {
+		t.Fatal("unchanged heartbeat triggered another refresh")
+	}
+	if err := os.WriteFile(path, []byte("- Second check\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateSoul(b.ID, "Mock purpose"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "- Second check\n" {
+		t.Fatalf("unrelated save lost pending heartbeat edit: %q, %v", raw, err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateSoul(b.ID, "Another purpose"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || len(raw) != 0 {
+		t.Fatalf("unrelated save restored cleared checklist: %q, %v", raw, err)
+	}
+}
+
+func TestSoulSidecarSync(t *testing.T) {
+	m, id := goalFixture(t)
+	path := filepath.Join(m.Store().BotDir(m.BotByID(id).Slug), soulFileName)
+	if err := os.WriteFile(path, []byte("Mock role\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncBotSidecars(id) || m.BotByID(id).Soul != "Mock role" || m.SyncBotSidecars(id) {
+		t.Fatal("external role change should refresh once")
+	}
+	if err := os.WriteFile(path, []byte("New mock role\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateHeartbeat(id, "Mock checklist"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "New mock role\n" {
+		t.Fatalf("saving the checklist overwrote the role: %q, %v", raw, err)
+	}
+}
+
+func TestMemorySidecarFormatting(t *testing.T) {
+	m, id := goalFixture(t)
+	entry, err := m.AddMemory(id, "Mock fact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.Store().BotDir(m.BotByID(id).Slug), memoryFileName)
+	raw := strings.ReplaceAll(FormatMemoryMarkdown(m.MemoryEntries(id)), "\n", "\r\n")
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if m.SyncAllSidecars() || m.MemoryEntries(id)[0].ID != entry.ID {
+		t.Fatal("line endings alone invalidated live memory IDs")
+	}
+	if err := os.WriteFile(path, []byte("* [2030-01-02] New mock fact\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || m.MemoryEntries(id)[0].Fact != "New mock fact" || m.SyncAllSidecars() {
+		t.Fatal("external memory change should refresh once")
+	}
+}
+
+func TestSidecarSyncWithInvalidJSON(t *testing.T) {
+	m, id := goalFixture(t)
+	if _, err := m.AddAutomation(id, Automation{Title: "Mock rule"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := m.Store().BotDir(m.BotByID(id).Slug)
+	path := filepath.Join(dir, automationsFileName)
+	if err := os.WriteFile(path, []byte("["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, soulFileName), []byte("Mock role\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || m.Soul(id) != "Mock role" || m.SyncAllSidecars() {
+		t.Fatal("invalid automation JSON blocked independent role update")
+	}
+	if len(m.BotByID(id).Automations) != 1 {
+		t.Fatal("lost last valid automation")
+	}
+	if _, err := m.TogglePause(id); err == nil {
+		t.Fatal("full save must fail when a sidecar is unreadable")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "[" {
+		t.Fatalf("overwrote broken file: %q, %v", raw, err)
+	}
+}
+
+func TestSidecarRefreshDuringNoOpEdit(t *testing.T) {
+	m, id := goalFixture(t)
+	path := filepath.Join(m.Store().BotDir(m.BotByID(id).Slug), heartbeatFileName)
+	if err := os.WriteFile(path, []byte("Mock change\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changes := 0
+	m.SetOnChange(func() { changes++ })
+	if n, err := m.ForgetMemoryByFact(id, "absent mock fact"); err != nil || n != 0 {
+		t.Fatalf("unexpected forget result: %d, %v", n, err)
+	}
+	m.SyncAllSidecars()
+	m.SyncAllSidecars()
+	if changes != 1 || m.Heartbeat(id) != "Mock change" {
+		t.Fatalf("expected one notification for external edit, got %d", changes)
 	}
 }
 

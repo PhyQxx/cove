@@ -70,6 +70,7 @@ const (
 	EventBackgroundTasks // Replacement snapshot scoped to a live provider run.
 	EventGoal            // Session goal changed or cleared.
 	EventGoalFallback    // Text holds a goal command not sent to the model.
+	EventSchedules       // Replacement snapshot of session-only timers.
 )
 
 // SlashCommand describes a slash command available through a CLI agent.
@@ -151,7 +152,10 @@ type Event struct {
 	Kind             EventKind
 	Goal             *Goal            `json:",omitempty"`
 	Tasks            []BackgroundTask `json:",omitempty"`
+	Schedules        []Schedule       `json:",omitempty"`
+	SessionTimers    TimerSource      `json:"-"`
 	SessionID        string
+	TurnID           string `json:",omitempty"` // Completed Codex turn, used to pin follow-up sampling.
 	Text             string
 	TextID           string `json:",omitempty"` // Opaque provider message ID shared by its text deltas.
 	BlockID          string // Ordered content position for streamed text, reasoning, or a tool preview.
@@ -241,11 +245,12 @@ func (t *sessionTitles) bind(id, initial string, emit func(Event)) {
 
 // RunRequest describes one prompt turn to execute inside a worktree.
 type RunRequest struct {
-	GoalResearch bool  `json:",omitempty"` // Restrict unattended Bot research to native web tools.
-	Ephemeral    bool  `json:",omitempty"` // Do not persist CLI session history (e.g. background memory upkeep).
-	NoTools      bool  `json:",omitempty"` // Disable tools and MCP servers for pure text/JSON housekeeping turns.
-	SessionGoal  *Goal `json:",omitempty"` // Last snapshot for this session, never prompt text.
-	MonitorTasks bool  // Desktop can keep the provider attached and stop individual tasks.
+	GoalResearch bool   `json:",omitempty"` // Restrict unattended Bot research to native web tools.
+	Ephemeral    bool   `json:",omitempty"` // Do not persist CLI session history (e.g. background memory upkeep).
+	NoTools      bool   `json:",omitempty"` // Disable tools and MCP servers for pure text/JSON housekeeping turns.
+	SessionGoal  *Goal  `json:",omitempty"` // Last snapshot for this session, never prompt text.
+	MonitorTasks bool   // Desktop can keep the provider attached and stop individual tasks.
+	SampleTurnID string `json:"-"` // Local Codex prediction only; never submit a chat turn.
 	Provider     Provider
 	WorktreePath string
 	Prompt       string
@@ -677,7 +682,8 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 		if req.GoalResearch || (req.SessionID == "" && (req.Ephemeral || req.NoTools)) {
 			// app-server merges MCP tables with user config and persists threads,
 			// so ephemeral/tool-free runs use one-shot `codex exec` over stdin.
-			return startSubprocess(ctx, binPath, buildCodexArgs(req), req, strings.NewReader(req.Prompt), newCodexParser(), onEvent)
+			_, mcpEnv := codexMCPArgsAndEnv(req.MCPServers)
+			return startSubprocessWithEnv(ctx, binPath, buildCodexArgs(req), req, mcpEnv, strings.NewReader(req.Prompt), newCodexParser(), onEvent)
 		}
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
@@ -694,8 +700,21 @@ func startSubprocess(
 	parseLine func(line string, emit func(Event)),
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	return startSubprocessWithEnv(ctx, binPath, args, req, nil, stdin, parseLine, onEvent)
+}
+
+func startSubprocessWithEnv(
+	ctx context.Context,
+	binPath string,
+	args []string,
+	req RunRequest,
+	extraEnv []string,
+	stdin io.Reader,
+	parseLine func(line string, emit func(Event)),
+	onEvent func(Event),
+) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd, err := newCLIProcess(req, binPath, args, nil)
+	cmd, err := newCLIProcess(req, binPath, args, extraEnv)
 	if err != nil {
 		cancelCtx()
 		return nil, err

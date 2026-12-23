@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -486,6 +487,230 @@ func TestFormatMarkdownLinks(t *testing.T) {
 	}
 }
 
+func TestCodexFileCitations(t *testing.T) {
+	wt := t.TempDir()
+	word := filepath.Join(wt, "报告 (1).docx")
+	md := filepath.Join(wt, "sample_notes.md")
+	cite := func(path string) string {
+		return `:codex-file-citation{path="` + filepath.ToSlash(path) + `" purpose="output"}`
+	}
+	src := "Word：" + cite(word) + "\n\nMarkdown：" + cite(md)
+	want := "Word：[报告 (1).docx](" + testFileURL(word) + ")\n\nMarkdown：[sample_notes.md](" + testFileURL(md) + ")"
+	for _, streaming := range []bool{true, false} {
+		if got := formatAssistantMarkdown(src, wt, streaming); got != want {
+			t.Errorf("streaming=%v: got %q, want %q", streaming, got, want)
+		}
+	}
+	for _, literal := range []string{
+		strings.TrimSuffix(cite(md), "}"), cite("javascript:alert(1)"),
+		"`" + cite(md) + "`", "```\n" + cite(md) + "\n```", "[" + cite(md) + "](notes.md)",
+	} {
+		if got := formatAssistantMarkdown(literal, wt, true); got != literal {
+			t.Errorf("changed literal %q to %q", literal, got)
+		}
+	}
+
+	if err := os.WriteFile(md, []byte("# Sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(word, []byte("PK\x03\x04\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		th := app.activeThread()
+		th.WorktreePath = wt
+		th.Messages = []*Message{{ID: "outputs", Text: src}}
+		var opened string
+		app.openURLFunc = func(path string) { opened = path }
+		wordLink := trackMarkdownLink(app, testFileURL(word))
+		mdLink := trackMarkdownLink(app, testFileURL(md))
+		app.markChat()
+		tester.Frame()
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, fmt.Sprintf("citations-dark-%t.png", dark)), tester.Image())
+		}
+		if wordLink.W == 0 || mdLink.W == 0 {
+			t.Fatalf("missing file links: Word=%v Markdown=%v", wordLink, mdLink)
+		}
+		tester.ClickAt(markdownIconCenter(app, *wordLink))
+		if opened != word {
+			t.Fatalf("opened %q, want %q", opened, word)
+		}
+		tester.ClickAt(markdownIconCenter(app, *mdLink))
+		if pf := app.activePreviewFile(); pf == nil || pf.Path != filepath.Base(md) {
+			t.Fatalf("expected Markdown preview, got %+v", pf)
+		}
+	}
+}
+
+func TestFormatMarkdownLinksWithFileSpaces(t *testing.T) {
+	const first = "file:///demo/Shared Data/log.json#L12"
+	const second = "file:///demo/Shared Data/run (2)/last_seen.json"
+	src := "查看 [日志](" + first + ") 和 [last_seen.json](" + second + ")。"
+	got := formatMarkdownLinks(src, "", false)
+	doc := parser.New(parser.Default)
+	doc.Set(got)
+	var dests []string
+	for _, n := range doc.Inlines(1) {
+		if n.Kind == parser.Link {
+			dests = append(dests, n.Dest)
+		}
+	}
+	if !slices.Equal(dests, []string{first, second}) || parser.PlainText(doc.Inlines(1)) != "查看 日志 和 last_seen.json。" {
+		t.Fatalf("rendered %q with destinations %q", got, dests)
+	}
+	for _, text := range []string{"`" + src + "`", "```\n" + src + "\n```", "[log](file:///demo/log.json \"title\")", "[log](file:///demo/Shared Data/log"} {
+		if got := formatMarkdownLinks(text, "", true); got != text {
+			t.Errorf("changed %q to %q", text, got)
+		}
+	}
+}
+
+func TestLocalMarkdownPaths(t *testing.T) {
+	wt := t.TempDir()
+	for _, name := range []string{"report (1).pdf", "100% ready.json", "log#1.json", "part#2 (copy).png", "notes.md", "slides [final].pdf"} {
+		path := filepath.Join(wt, name)
+		if err := os.WriteFile(path, []byte("sample"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, dest := range []string{"./" + name, filepath.ToSlash(path), "file://" + filepath.ToSlash(path)} {
+			src := "[Open](" + dest + "#L3)"
+			md := formatAssistantMarkdown(src, wt, false)
+			doc := parser.New(parser.Default)
+			doc.Set(md)
+			in := doc.Inlines(1)
+			if len(in) == 0 || in[0].Kind != parser.Link {
+				t.Errorf("missing link in %q", md)
+				continue
+			}
+			if got, line, _ := parseLocalFileRef(in[0].Dest, wt); got != path || line != 3 {
+				t.Errorf("%q resolved to %q:%d, want %q:3", md, got, line, path)
+			}
+		}
+	}
+	if got := resolveLocalFilePath("notes.md#intro", wt); got != filepath.Join(wt, "notes.md") {
+		t.Errorf("section anchor resolved to %q", got)
+	}
+	for _, dest := range []string{"log#1.json#intro", "file://" + filepath.ToSlash(wt) + "/log#1.json#intro", "./log%231.json#intro"} {
+		if got := resolveLocalFilePath(dest, wt); got != filepath.Join(wt, "log#1.json") {
+			t.Errorf("%q resolved to %q", dest, got)
+		}
+	}
+	if got := resolveLocalFilePath("./part#2%20(copy).png", wt); got != filepath.Join(wt, "part#2 (copy).png") {
+		t.Errorf("mixed literal hash and escaped space resolved to %q", got)
+	}
+	if got, line, col := parseLocalFileRef(testFileURL(filepath.Join(wt, "notes.md"))+"#L3%3A5", wt); got != filepath.Join(wt, "notes.md") || line != 3 || col != 5 {
+		t.Errorf("encoded anchor resolved to %q:%d:%d", got, line, col)
+	}
+	for _, dest := range []string{"file://" + filepath.ToSlash(wt) + "/100%%20ready.json", "100%25%20ready.json"} {
+		if got := resolveLocalFilePath(dest, wt); got != filepath.Join(wt, "100% ready.json") {
+			t.Errorf("%q resolved to %q", dest, got)
+		}
+	}
+	md := "[image](./part#2 (copy).png) [pdf](file://" + filepath.ToSlash(wt) + "/report (1).pdf)"
+	if got := extractLinkedLocalImages(md, wt); !slices.Equal(got, []string{filepath.Join(wt, "part#2 (copy).png")}) {
+		t.Errorf("gallery: %v", got)
+	}
+	if got := extractLinkedLocalDeliverableFiles(md, wt); !slices.Equal(got, []string{filepath.Join(wt, "report (1).pdf")}) {
+		t.Errorf("file cards: %v", got)
+	}
+}
+
+func TestUserAndBareFileLinksWithSpaces(t *testing.T) {
+	wt := t.TempDir()
+	path := filepath.Join(wt, "shared notes (2).md")
+	if err := os.WriteFile(path, []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uri := "file://" + filepath.ToSlash(path)
+	if md := formatMarkdownLinks(uri, wt, true); md != uri {
+		t.Errorf("rewrote streaming URL before delimiter: %q", md)
+	}
+	if _, ok := formatUserMessageLinksAsMarkdown("[example]( javascript:example.test)", wt); ok {
+		t.Error("unexpected URL scheme interpreted as a local path")
+	}
+	if got, ok := formatUserMessageLinksAsMarkdown("[one](file:///demo/a.md)[two](./second file.md)", wt); !ok || got != "[one](file:///demo/a.md)[two](<./second file.md>)" {
+		t.Errorf("adjacent file links: %q", got)
+	}
+	for _, link := range []string{uri, "[Notes](" + uri + ")", "[Notes](./shared notes (2).md)", "[Notes](<./shared notes (2).md>)"} {
+		src := "**literal** " + link + " more text"
+		user, ok := formatUserMessageLinksAsMarkdown(src, wt)
+		if !ok || !strings.HasPrefix(user, `\*\*literal\*\* `) {
+			t.Errorf("missing link or changed literal text: %q", user)
+			continue
+		}
+		for _, md := range []string{user, formatAssistantMarkdown(src, wt, false)} {
+			doc := parser.New(parser.Default)
+			doc.Set(md)
+			var paths []string
+			for _, n := range doc.Inlines(1) {
+				if n.Kind == parser.Link {
+					paths = append(paths, resolveLocalFilePath(n.Dest, wt))
+				}
+			}
+			if !slices.Equal(paths, []string{path}) || !strings.HasSuffix(md, " more text") {
+				t.Errorf("got %q from %q, links %q", md, src, paths)
+			}
+		}
+	}
+}
+
+func TestBareFileLinksNextToPunctuation(t *testing.T) {
+	wt := t.TempDir()
+	for _, name := range []string{"notes.pdf", "my report.pdf", "my 报告，终版.pdf"} {
+		path := filepath.Join(wt, name)
+		if err := os.WriteFile(path, []byte("sample"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		uri := "file://" + filepath.ToSlash(path)
+		link := formatMarkdownLink(name, uri)
+		src := "请看：" + uri + "、" + uri + "。下一段"
+		want := "请看：" + link + "、" + link + "。下一段"
+		if files := extractLinkedLocalDeliverableFiles(src, wt); !slices.Equal(files, []string{path}) {
+			t.Errorf("file cards for %q: %q", src, files)
+		}
+		user, _ := formatUserMessageLinksAsMarkdown(src, wt)
+		for _, md := range []string{user, formatAssistantMarkdown(src, wt, false)} {
+			if md != want {
+				t.Errorf("file links next to punctuation: %q, want %q", md, want)
+			}
+		}
+	}
+}
+
+func TestCodexFollowupDraft(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th, tab := app.activeThread(), app.activeTab()
+	th.Provider = ProviderCodex
+	th.WorktreePath = t.TempDir()
+	if err := os.WriteFile(filepath.Join(th.WorktreePath, "sample.go"), []byte("package sample\n\nconst n = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tab.ComposerInput = "Draft"
+	th.Messages = []*Message{{ID: "next", Text: `::code-comment{title="Check count" file="sample.go" start=3 priority=2 body="Verify the total."}
+
+:codex-followup[Check totals]{prompt="Check all totals"}`}}
+	link := trackMarkdownLink(app, "#cove-followup=Check+all+totals")
+	comment := trackMarkdownLink(app, "sample.go#L3")
+	app.Sync()
+	tester.Frame()
+	if link.W == 0 || !tester.HasText("Check totals") {
+		t.Fatal("follow-up link missing")
+	}
+	tester.ClickAt(markdownIconCenter(app, *link))
+	if tab.ComposerInput != "Draft\n\nCheck all totals" || len(th.Messages) != 1 {
+		t.Fatalf("expected unsent draft, got %q, %d messages", tab.ComposerInput, len(th.Messages))
+	}
+	if comment.W == 0 {
+		t.Fatal("missing review location")
+	}
+	tester.ClickAt(markdownIconCenter(app, *comment))
+	if pf := app.activePreviewFile(); pf == nil || pf.Path != "sample.go" || pf.previewLine != 3 {
+		t.Fatalf("review preview: %+v", pf)
+	}
+}
+
 func TestFormatUserMessageLinksAsMarkdown(t *testing.T) {
 	wt := t.TempDir()
 	if _, ok := formatUserMessageLinksAsMarkdown("普通提问没有链接 foo_bar_baz", wt); ok {
@@ -842,7 +1067,12 @@ func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		msg := bots.BotMessage{ID: "msg-example", Kind: "assistant", BotID: bot.ID, Text: "[Notes](notes.txt#L1)"}
+		logPath := filepath.Join(home, "sample log (1).json")
+		if err := os.WriteFile(logPath, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logURL := "file://" + filepath.ToSlash(logPath)
+		msg := bots.BotMessage{ID: "msg-example", Kind: "assistant", BotID: bot.ID, Text: "[Notes](notes.txt#L1) and [Log](" + logURL + ")"}
 		chatID := bot.Chats[0].ID
 		if _, err := mgr.AppendChatMessage(bot.ID, chatID, msg); err != nil {
 			t.Fatal(err)
@@ -862,6 +1092,7 @@ func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
 		var opened []string
 		app.openURLFunc = func(path string) { opened = append(opened, path) }
 		link := trackMarkdownLink(app, "notes.txt#L1")
+		logLink := trackMarkdownLink(app, logURL)
 		check := func(dir string) {
 			t.Helper()
 			*link = ui.Rect{}
@@ -887,6 +1118,14 @@ func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
 		}
 		app.openBotChat(bot.ID, chatID)
 		check(home)
+		if logLink.W == 0 {
+			t.Fatal("missing file link with a space in its path")
+		}
+		tester.ClickAt(markdownIconCenter(app, *logLink))
+		if !slices.Equal(opened, []string{logPath}) {
+			t.Fatalf("opened %q, want %q", opened, logPath)
+		}
+		opened = nil
 		app.openBotWorker(bot.ID, worker.ID)
 		check(worktree)
 		app.openBotGroup(group.ID)

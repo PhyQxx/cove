@@ -98,6 +98,9 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	bus := a.ensureRemoteBus()
 	_ = bus
 	handler := remote.NewServer(&desktopRemoteAdapter{app: a}, auth)
+	if a.bots != nil && a.bots.mgr != nil {
+		handler.SetBots(a.bots.mgr, a.Runner)
+	}
 	serverCtx, serverCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
 		Handler:           handler,
@@ -985,7 +988,7 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: m.Label,
-			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
+			Models:       core.ConvertAgentModelsLocalized(a.modelsForProvider(m.Provider), a.t),
 			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
 		})
 	}
@@ -1609,11 +1612,12 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	}
 
 	var (
-		wtPath     string
-		branch     string
-		baseBranch string
-		wsMode     WorkspaceMode
-		repoID     string
+		wtPath          string
+		branch          string
+		baseBranch      string
+		wsMode          WorkspaceMode
+		repoID          string
+		createdWorktree bool
 	)
 	switch {
 	case mode == "quick":
@@ -1696,6 +1700,7 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			}
 			branch = realBranch
 			wtPath = realWT
+			createdWorktree = true
 		}
 	default:
 		wsMode = WorkspaceMainRepo
@@ -1707,6 +1712,9 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	var created core.Thread
 	if err := d.app.runOnUISync(ctx, true, func() {
 		a := d.app
+		if createdWorktree {
+			a.track("worktree_created")
+		}
 		modelLabel := strings.TrimSpace(in.Model)
 		var modelID string
 		if in.ModelID != nil {
@@ -2164,6 +2172,59 @@ func (d *desktopRemoteAdapter) ResolveBotApproval(ctx context.Context, botID, it
 		})
 	}
 	return resolved
+}
+
+// ActiveBotRuns reports Desktop-owned Bot runs in Resident run-key format so
+// mobile clients see live streaming state and avoid launching conflicting turns.
+func (d *desktopRemoteAdapter) ActiveBotRuns(_ context.Context) []string {
+	if d.app == nil || d.app.bots == nil {
+		return nil
+	}
+	return d.app.bots.runs.activeResidentKeys()
+}
+
+// CancelBotRun cancels a Desktop-owned Bot chat, worker, or group run when a
+// mobile user taps Stop or steers/resets remotely.
+func (d *desktopRemoteAdapter) CancelBotRun(_ context.Context, key string) bool {
+	if d.app == nil || d.app.bots == nil {
+		return false
+	}
+	cancelled := d.app.bots.runs.cancelResidentKey(key)
+	if cancelled {
+		d.app.postOnUI(func() {
+			d.app.markBots()
+			d.app.markSidebar()
+		})
+	}
+	return cancelled
+}
+
+// TriggerBotWorkerPR executes Desktop's git push + gh pr create workflow when a
+// mobile user approves a Worktree Worker Push / Draft PR item.
+func (d *desktopRemoteAdapter) TriggerBotWorkerPR(ctx context.Context, botID, workerID string, draft bool) bool {
+	if d.app == nil {
+		return false
+	}
+	var triggered bool
+	_ = d.app.runOnUISync(ctx, true, func() {
+		mgr := d.app.ensureBotsManager()
+		if mgr == nil {
+			return
+		}
+		mgr.SyncWorkspace()
+		b := mgr.BotByID(botID)
+		if b == nil {
+			return
+		}
+		for _, w := range b.Workers {
+			if w.ID == workerID {
+				d.app.pushBotWorkerPRAsync(b, w, draft)
+				triggered = true
+				break
+			}
+		}
+	})
+	return triggered
 }
 
 func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, message string) (string, error) {

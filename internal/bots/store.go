@@ -242,47 +242,94 @@ func (s *Store) SaveBotItems(bot *Bot) error {
 	return writeJSONAtomic(filepath.Join(dir, itemsFileName), bot.Items)
 }
 
+// SaveBotConnectors persists only connectors.json inside the bot's own folder
+// so MCP/connector updates (including sandboxed `cove bot tools` runs) never
+// overwrite concurrent changes to chats.json, automations.json, or MEMORY.md.
+func (s *Store) SaveBotConnectors(bot *Bot) error {
+	if bot == nil {
+		return errors.New("nil bot")
+	}
+	slug := botSlugOf(bot)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := s.BotDir(slug)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return writeJSONAtomic(filepath.Join(dir, connectorsFileName), bot.Connectors)
+}
+
 // LoadBotSidecars reads automations.json, MEMORY.md, and items.json for slug.
 func (s *Store) LoadBotSidecars(slug string) (autos []Automation, mems []MemoryEntry, items []BotItem, ok bool) {
 	b := &Bot{Slug: slug}
-	_, err := s.refreshSidecars(b)
+	_, _, err := s.refreshSidecars(b)
 	return b.Automations, b.Memories, b.Items, err == nil
 }
 
-func (s *Store) refreshSidecars(b *Bot) (bool, error) {
+func (s *Store) refreshSidecars(b *Bot) (bool, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	dir := s.BotDir(b.Slug)
 	info, err := os.Stat(dir)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	// Windows can report every child as missing when a file occupies the bot directory.
 	if !info.IsDir() {
-		return false, fmt.Errorf("bot path is not a directory: %s", dir)
+		return false, false, fmt.Errorf("bot path is not a directory: %s", dir)
 	}
+	// Publish independent changes, but return read errors so a full save cannot overwrite a broken file.
+	var readErr error
+	readable := func(err error) bool {
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		readErr = errors.Join(readErr, err)
+		return false
+	}
+	changed := false
+	connectorsChanged := false
 	var autos []Automation
-	var items []BotItem
-	if err := readJSONIfExists(filepath.Join(dir, automationsFileName), &autos); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	if err := readJSONIfExists(filepath.Join(dir, itemsFileName), &items); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, memoryFileName))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	changed := !reflect.DeepEqual(b.Automations, autos) || !reflect.DeepEqual(b.Items, items)
-	if changed {
-		b.Automations, b.Items = autos, items
-	}
-	// Markdown stores dates and facts only. Keep live IDs while the text is unchanged.
-	if string(raw) != FormatMemoryMarkdown(b.Memories) {
-		b.Memories = ParseMemoryMarkdown(string(raw))
+	if readable(readJSONIfExists(filepath.Join(dir, automationsFileName), &autos)) && !reflect.DeepEqual(b.Automations, autos) {
+		b.Automations = autos
 		changed = true
 	}
-	return changed, nil
+	var items []BotItem
+	if readable(readJSONIfExists(filepath.Join(dir, itemsFileName), &items)) && !reflect.DeepEqual(b.Items, items) {
+		b.Items = items
+		changed = true
+	}
+	var conns []ConnectorConfig
+	if readable(readJSONIfExists(filepath.Join(dir, connectorsFileName), &conns)) {
+		// Match loadBotLocked normalization so hand-edited custom MCP entries get
+		// stable IDs without triggering repeated false-positive change notifications.
+		NormalizeConnectorIDs(conns)
+		if !(len(b.Connectors) == 0 && len(conns) == 0) && !reflect.DeepEqual(b.Connectors, conns) {
+			b.Connectors = conns
+			changed = true
+			connectorsChanged = true
+		}
+	}
+	if soul, err := readBotText(dir, soulFileName); readable(err) && soul != b.Soul {
+		b.Soul = soul
+		changed = true
+	}
+	if hb, err := readBotText(dir, heartbeatFileName); readable(err) && hb != b.Heartbeat {
+		b.Heartbeat = hb
+		changed = true
+	}
+	// Markdown omits IDs. Preserve them even if an editor only changed line endings or bullet markers.
+	raw, err := os.ReadFile(filepath.Join(dir, memoryFileName))
+	if readable(err) && string(raw) != FormatMemoryMarkdown(b.Memories) {
+		entries := ParseMemoryMarkdown(string(raw))
+		if !slices.EqualFunc(entries, b.Memories, func(a, b MemoryEntry) bool {
+			return a.Date == b.Date && a.Fact == b.Fact
+		}) {
+			b.Memories = entries
+			changed = true
+		}
+	}
+	return changed, connectorsChanged, readErr
 }
 
 // QueuePendingOffer appends a connector offer into <botDir>/.pending-offers.json
@@ -360,11 +407,7 @@ func (s *Store) saveBotLocked(bot *Bot) error {
 	if err := writeTextAtomic(filepath.Join(dir, memoryFileName), FormatMemoryMarkdown(bot.Memories)); err != nil {
 		return err
 	}
-	hb := strings.TrimSpace(bot.Heartbeat)
-	if hb == "" {
-		hb = "# HEARTBEAT.md\n- Check pending items and open pull requests when idle\n"
-	}
-	if err := writeTextAtomic(filepath.Join(dir, heartbeatFileName), ensureTrailingNewline(hb)); err != nil {
+	if err := writeTextAtomic(filepath.Join(dir, heartbeatFileName), ensureTrailingNewline(bot.Heartbeat)); err != nil {
 		return err
 	}
 	if err := writeTextAtomic(filepath.Join(dir, agentsFileName), RenderManagedAgentsMD(bot, dir)); err != nil {
@@ -451,6 +494,14 @@ func (s *Store) LoadBot(slug string) (*Bot, error) {
 	return s.loadBotLocked(slug)
 }
 
+func readBotText(dir, name string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(raw), "\n"), nil
+}
+
 func (s *Store) loadBotLocked(slug string) (*Bot, error) {
 	dir := s.BotDir(slug)
 	raw, err := os.ReadFile(filepath.Join(dir, botMetaFileName))
@@ -462,15 +513,11 @@ func (s *Store) loadBotLocked(slug string) (*Bot, error) {
 		return nil, fmt.Errorf("decode %s: %w", botMetaFileName, err)
 	}
 	bot.SecretsStorage = "os_keychain_only"
-	if b, err := os.ReadFile(filepath.Join(dir, soulFileName)); err == nil {
-		bot.Soul = strings.TrimRight(string(b), "\n")
-	}
+	bot.Soul, _ = readBotText(dir, soulFileName)
 	if b, err := os.ReadFile(filepath.Join(dir, memoryFileName)); err == nil {
 		bot.Memories = ParseMemoryMarkdown(string(b))
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, heartbeatFileName)); err == nil {
-		bot.Heartbeat = strings.TrimRight(string(b), "\n")
-	}
+	bot.Heartbeat, _ = readBotText(dir, heartbeatFileName)
 	_ = readJSONIfExists(filepath.Join(dir, itemsFileName), &bot.Items)
 	_ = readJSONIfExists(filepath.Join(dir, automationsFileName), &bot.Automations)
 	_ = readJSONIfExists(filepath.Join(dir, connectorsFileName), &bot.Connectors)
@@ -669,7 +716,7 @@ func RenderManagedAgentsMD(bot *Bot, homeDir string) string {
 	b.WriteString("- Connectors & MCP tools:\n")
 	b.WriteString("  - `cove bot connectors`\n")
 	b.WriteString("  - `cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason \"...\"]` (shows an inline Connect card in chat when a service is not connected yet)\n")
-	b.WriteString("  - `cove bot tools list | add --url \"https://...\" [--name \"...\"] | add --command \"npx\" --args \"...\" [--name \"...\"] | rm --kind <kind>`\n")
+	b.WriteString("  - `cove bot tools list | add --url \"https://...\" [--name \"...\"] | add --command \"npx\" --args \"...\" [--name \"...\"] | rm --kind <kind>` (MCP updates take effect automatically on the next turn without restarting the bot or resetting the session)\n")
 	b.WriteString("- Event-driven triggers & bot collaboration:\n")
 	b.WriteString("  - `cove automations create --name \"...\" --on \"github.review_requested|github.ci_failed|linear.assigned\" [--filter \"owner/repo\"] [--silent] --prompt \"...\"`\n")
 	b.WriteString("  - `cove bot list` | `cove bot ask --to <bot-slug> --prompt \"...\"` | `cove bot create --offer --name \"...\" --purpose \"...\"`\n")
