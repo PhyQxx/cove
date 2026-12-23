@@ -237,7 +237,7 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 			ui.Text(a.t(opt.DescKey)).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0))
 		})
 		if known && !missing {
-			components.PrimaryButton(p, a.t("chat.tuiNewSession"), icons.plus).Key("agent-new-session").Style(s.NoShrink(true)).Disabled(!a.canSelectAgent(prov)).OnClick(func() {
+			components.PrimaryButton(p, a.t("chat.tuiNewSession"), icons.plus).Key("agent-new-session").Style(s.NoShrink(true)).Disabled(!a.canSelectAgent(prov) || !a.agentModelReady(prov, a.defaultModelIDFor(prov))).OnClick(func() {
 				a.closeTransientMenus()
 				tab := a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
 				tab.NewProvider = prov
@@ -303,14 +303,7 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 				})
 				if installed && !inWSL {
 					a.renderAgentInlineVersionMeta(p, updEntry)
-					if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
-						switch auth.State {
-						case agent.AuthStateAuthenticated:
-							components.Badge(p.SuccessBg, p.Success, a.t("settings.agents.authReady"))
-						case agent.AuthStateUnauthenticated:
-							components.Badge(p.WarningBg, p.Warning, a.t("settings.agents.authMissing"))
-						}
-					}
+					a.renderAgentAuth(p, prov)
 				}
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {

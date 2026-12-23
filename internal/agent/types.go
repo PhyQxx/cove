@@ -284,7 +284,8 @@ type RunRequest struct {
 	// launches avoid passing hidden or workspace-absent --agent IDs.
 	WorkspaceModes []PermissionOption `json:"-"`
 
-	wsl *wslRun
+	zcodeCatalogProbe func(zcodeSessionInfo)
+	wsl               *wslRun
 }
 
 // RunHandle controls an active background agent process.

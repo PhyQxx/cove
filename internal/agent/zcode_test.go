@@ -1306,22 +1306,29 @@ func TestZCodeModelSelectionResolution(t *testing.T) {
 		t.Fatalf("slash model in catalog = %+v, ok=%v", sel, ok)
 	}
 
-	// Explicit provider::model takes precedence even with slash inside modelId.
-	sel, ok = resolveZCodeModelSelection("openrouter::anthropic/claude-4", info.AvailableModels, info.DefaultProvider)
-	if !ok || sel["providerId"] != "openrouter" || sel["modelId"] != "anthropic/claude-4" {
+	// Qualified models with slash IDs resolve only within the selected provider.
+	sel, ok = resolveZCodeModelSelection("openrouter::OpenAI/GPT-4O", info.AvailableModels, info.DefaultProvider)
+	if !ok || sel["providerId"] != "openrouter" || sel["modelId"] != "openai/gpt-4o" {
 		t.Fatalf("explicit :: resolution = %+v, ok=%v", sel, ok)
 	}
 
-	// Legacy provider/model syntax splits when not found verbatim in available.
-	sel, ok = resolveZCodeModelSelection("custom-prov/my-model", info.AvailableModels, info.DefaultProvider)
-	if !ok || sel["providerId"] != "custom-prov" || sel["modelId"] != "my-model" {
+	// Legacy provider/model syntax can still resolve nested model IDs.
+	sel, ok = resolveZCodeModelSelection("openrouter/openai/gpt-4o", info.AvailableModels, info.DefaultProvider)
+	if !ok || sel["providerId"] != "openrouter" || sel["modelId"] != "openai/gpt-4o" {
 		t.Fatalf("provider/model resolution = %+v, ok=%v", sel, ok)
 	}
 
-	// Bare model not in available falls back to defaultProvider.
-	sel, ok = resolveZCodeModelSelection("GLM-5.4", info.AvailableModels, info.DefaultProvider)
+	// With a live catalog an unavailable model must not be invented.
+	for _, model := range []string{"openrouter::anthropic/claude-4", "custom-prov/my-model", "GLM-5.4"} {
+		if sel, ok := resolveZCodeModelSelection(model, info.AvailableModels, info.DefaultProvider); ok || sel != nil {
+			t.Fatalf("unavailable model %q resolved = %+v, ok=%v", model, sel, ok)
+		}
+	}
+
+	// Older servers without a catalog keep the legacy default provider fallback.
+	sel, ok = resolveZCodeModelSelection("GLM-5.4", nil, info.DefaultProvider)
 	if !ok || sel["providerId"] != "account:bigmodel-individual-coding-plan" || sel["modelId"] != "GLM-5.4" {
-		t.Fatalf("default provider fallback = %+v, ok=%v", sel, ok)
+		t.Fatalf("legacy default provider fallback = %+v, ok=%v", sel, ok)
 	}
 
 	// Bare model with no available catalog and no defaultProvider must NOT emit an invalid selection.
@@ -1354,6 +1361,73 @@ func TestZCodeModelSelectionResolution(t *testing.T) {
 	sel, ok = (zcodeSessionInfo{}).modelSelection(RunRequest{Provider: ProviderZCode, Model: "GLM-5"})
 	if got := sel["providerId"]; !ok || got != "example-prov" {
 		t.Fatalf("modelSelection(cli) = %q, want example-prov", got)
+	}
+}
+
+func TestZCodeModelSelectionLiveRegistrySafety(t *testing.T) {
+	plan := zcodeChinaPlan
+	available := []zcodeModelRef{
+		{ProviderID: "GLM", ModelID: "GLM-5.3-Flash"},
+		{ProviderID: plan, ModelID: "GLM-5.3-Flash"},
+		{ProviderID: plan, ModelID: "GLM-5.4"},
+	}
+	for _, tc := range []struct {
+		name, raw       string
+		models          []zcodeModelRef
+		provider, model string
+	}{
+		{"exact explicit plan", plan + "::GLM-5.3-Flash", available, plan, "GLM-5.3-Flash"},
+		{"canonical case", plan + "::glm-5.3-flash", available, plan, "GLM-5.3-Flash"},
+		{"explicit API stays API", "GLM::glm-5.3-flash", available, "GLM", "GLM-5.3-Flash"},
+		{"legacy explicit plan", plan + "/glm-5.3-flash", available, plan, "GLM-5.3-Flash"},
+		{"missing plan cannot switch to API", plan + "::GLM-5.3-Flash", available[:1], "", ""},
+		{"missing legacy plan cannot switch", plan + "/GLM-5.3-Flash", available[:1], "", ""},
+		{"missing model cannot switch to API", plan + "::GLM-5.3-Flash", []zcodeModelRef{available[0], available[2]}, "", ""},
+		{"missing bare model cannot invent default", "unknown-model", available, "", ""},
+		{"empty catalog blocks explicit", plan + "::GLM-5.3-Flash", []zcodeModelRef{}, "", ""},
+		{"empty catalog blocks bare", "GLM-5.3-Flash", []zcodeModelRef{}, "", ""},
+		{"omitted catalog keeps explicit", plan + "::GLM-5.3-Flash", nil, plan, "GLM-5.3-Flash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel, ok := resolveZCodeModelSelection(tc.raw, tc.models, "GLM")
+			if tc.provider == "" {
+				if ok || sel != nil {
+					t.Fatalf("unexpected selection: %v", sel)
+				}
+				return
+			}
+			if !ok || sel["providerId"] != tc.provider || sel["modelId"] != tc.model {
+				t.Fatalf("selection %v (ok=%v), want %s/%s", sel, ok, tc.provider, tc.model)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		raw   string
+		known bool
+	}{
+		{`{"settings":{"model":{"available":[]}}}`, true},
+		{`{"settings":{"model":{"available":[{}]}}}`, true},
+		{`{"settings":{"model":{}}}`, false},
+		{`{"sessionId":"legacy"}`, false},
+	} {
+		info := extractZCodeSessionInfo(json.RawMessage(tc.raw))
+		if got := info.AvailableModels != nil; got != tc.known {
+			t.Fatalf("catalog present = %v, want %v (%s)", got, tc.known, tc.raw)
+		}
+	}
+	// Even with a locally persisted plan, an explicitly empty live catalog is
+	// authoritative and must not repopulate from configuration.
+	home := t.TempDir()
+	t.Setenv("ZCODE_HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "v2", "provider_config.json"), []byte(`{"config":{"providerConfigRules":{"providerRules":[{"providerId":"account:bigmodel-individual-coding-plan","config":{"modelOrder":["GLM-5.3-Flash"]}}]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := extractZCodeSessionInfo(json.RawMessage(`{"settings":{"model":{"current":{"providerId":"GLM","modelId":"GLM-5.3-Flash"},"available":[]}}}`))
+	if sel, ok := info.modelSelection(RunRequest{Model: "GLM-5.3-Flash"}); ok || sel != nil {
+		t.Fatalf("empty live catalog must not consult configured models, got %v", sel)
 	}
 }
 
@@ -1717,7 +1791,20 @@ func TestHelperZCodeServer(t *testing.T) {
 				}
 			}
 			result := map[string]any{"sessionId": sessionID}
-			if scenario == "full_turn" {
+			if strings.HasPrefix(scenario, "registry_") && scenario != "registry_reject_legacy" {
+				available := []map[string]any{
+					{"ref": map[string]any{"providerId": "GLM", "modelId": "GLM-5.3-Flash"}},
+				}
+				if scenario == "registry_empty" {
+					available = []map[string]any{}
+				} else if scenario == "registry_reject_model" {
+					available = append(available, map[string]any{"ref": map[string]any{"providerId": zcodeChinaPlan, "modelId": "GLM-5.3-Flash"}})
+				}
+				result["settings"] = map[string]any{"model": map[string]any{
+					"available": available,
+					"current":   map[string]any{"providerId": "GLM", "modelId": "GLM-5.3-Flash"},
+				}}
+			} else if scenario == "full_turn" {
 				result = map[string]any{"session": map[string]any{
 					"sessionId": sessionID, "title": "New session", "titleSource": "default",
 				}}
@@ -1732,6 +1819,7 @@ func TestHelperZCodeServer(t *testing.T) {
 							"available": []map[string]any{
 								{"ref": map[string]any{"providerId": "GLM", "modelId": "GLM-5.3"}},
 								{"ref": map[string]any{"providerId": "account:bigmodel-individual-coding-plan", "modelId": "GLM-5.3"}},
+								{"ref": map[string]any{"providerId": "account:bigmodel-individual-coding-plan", "modelId": "GLM-5.4"}},
 								{"ref": map[string]any{"providerId": "account:bigmodel-individual-coding-plan", "modelId": "GLM-5.1"}},
 							},
 							"current": map[string]any{"providerId": "GLM", "modelId": "GLM-5.1"},
@@ -1786,6 +1874,13 @@ func TestHelperZCodeServer(t *testing.T) {
 			writeObj(map[string]any{"id": id, "result": map[string]any{}})
 
 		case "session/setModel":
+			if strings.HasPrefix(scenario, "registry_") {
+				if err := os.WriteFile(os.Getenv("COVE_TEST_ZCODE_SET_MODEL"), []byte("setModel"), 0o600); err != nil {
+					os.Exit(96)
+				}
+				writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "Provider Registry model unavailable"}})
+				continue
+			}
 			if isStrict {
 				allowed := map[string]bool{"sessionId": true, "model": true, "expectedRevision": true, "persistAsWorkspaceLastUsed": true}
 				for k := range params {
@@ -1846,6 +1941,13 @@ func TestHelperZCodeServer(t *testing.T) {
 			})
 
 		case "session/send":
+			if strings.HasPrefix(scenario, "registry_") {
+				if err := os.WriteFile(os.Getenv("COVE_TEST_ZCODE_SEND"), []byte("send"), 0o600); err != nil {
+					os.Exit(97)
+				}
+				writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "unexpected send"}})
+				continue
+			}
 			if scenario == "reject_mode" {
 				writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "unexpected send"}})
 				continue
@@ -2461,5 +2563,108 @@ func TestZCodeResumeRejectedModeStopsSend(t *testing.T) {
 	}
 	if !strings.Contains(failure, "session/setMode") || !strings.Contains(failure, "plan unavailable") {
 		t.Fatalf("expected mode failure before send, got %q", failure)
+	}
+}
+
+func TestZCodeUnavailableSelectionStopsBeforeSend(t *testing.T) {
+	for _, tc := range []struct {
+		scenario     string
+		wantSetModel bool
+		wantError    string
+	}{
+		{"registry_missing_plan", false, "unavailable in the current CLI registry"},
+		{"registry_empty", false, "unavailable in the current CLI registry"},
+		{"registry_reject_model", true, "session/setModel (request not sent): Provider Registry"},
+		{"registry_reject_legacy", true, "session/setModel (request not sent): Provider Registry"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			t.Setenv("ZCODE_HOME", t.TempDir())
+			t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", tc.scenario)
+			markers := t.TempDir()
+			setModelPath := filepath.Join(markers, "set-model")
+			sendPath := filepath.Join(markers, "send")
+			t.Setenv("COVE_TEST_ZCODE_SET_MODEL", setModelPath)
+			t.Setenv("COVE_TEST_ZCODE_SEND", sendPath)
+			req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), Prompt: "Offline mock request", Model: zcodeChinaPlan + "::GLM-5.3-Flash"}
+			events := make(chan Event, 32)
+			h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(e Event) { events <- e })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Cancel()
+			select {
+			case <-h.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for model rejection")
+			}
+			close(events)
+			var failure string
+			var outcome string
+			for e := range events {
+				if e.Kind == EventError {
+					failure = e.Err
+				}
+				if e.Kind == EventDone {
+					outcome = string(e.Outcome)
+				}
+				if e.Kind == EventTurnCompleted {
+					t.Fatal("rejected model completed a turn")
+				}
+			}
+			if !strings.Contains(failure, tc.wantError) || outcome != string(TurnFailed) {
+				t.Fatalf("expected failure before send: error=%q outcome=%q", failure, outcome)
+			}
+			if _, err := os.Stat(sendPath); !os.IsNotExist(err) {
+				t.Fatalf("send must not be called, stat error=%v", err)
+			}
+			if _, err := os.Stat(setModelPath); tc.wantSetModel && err != nil || !tc.wantSetModel && !os.IsNotExist(err) {
+				t.Fatalf("setModel call mismatch: want=%v stat error=%v", tc.wantSetModel, err)
+			}
+		})
+	}
+}
+
+func TestZCodeCatalogProbeNeverSends(t *testing.T) {
+	for _, scenario := range []string{"registry_missing_plan", "registry_empty"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", scenario)
+			t.Setenv("ZCODE_HOME", t.TempDir())
+			markers := t.TempDir()
+			sendPath := filepath.Join(markers, "send")
+			modelPath := filepath.Join(markers, "model")
+			t.Setenv("COVE_TEST_ZCODE_SEND", sendPath)
+			t.Setenv("COVE_TEST_ZCODE_SET_MODEL", modelPath)
+			var info zcodeSessionInfo
+			req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), zcodeCatalogProbe: func(v zcodeSessionInfo) { info = v }}
+			h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(Event) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Cancel()
+			select {
+			case <-h.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("probe timed out")
+			}
+			if info.AvailableModels == nil {
+				t.Fatal("explicit registry must not disappear")
+			}
+			choices := zcodeLiveModelChoices(info)
+			for _, c := range choices {
+				if strings.HasPrefix(c.ID, zcodeChinaPlan+"::") {
+					t.Fatal("unavailable plan must not appear")
+				}
+			}
+			if scenario == "registry_empty" && len(choices) != 0 {
+				t.Fatalf("empty registry should remain empty: %v", choices)
+			}
+			for _, path := range []string{sendPath, modelPath} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("probe must not change model/send: %v", err)
+				}
+			}
+		})
 	}
 }

@@ -1015,7 +1015,7 @@ func startZCodeAppServerWithArgs(
 
 		var turnErr error
 		mcpServers := req.MCPServers
-		if req.wsl == nil {
+		if req.wsl == nil && req.zcodeCatalogProbe == nil {
 			mcpServers = resolveZCodeMCPServers(req)
 		}
 
@@ -1100,6 +1100,11 @@ func startZCodeAppServerWithArgs(
 				}
 			}
 
+			if req.zcodeCatalogProbe != nil {
+				req.zcodeCatalogProbe(sessionInfo)
+				return nil // Catalog discovery must never subscribe or send a prompt.
+			}
+
 			sessionMu.Lock()
 			sessionID = sid
 			sessionMu.Unlock()
@@ -1146,11 +1151,19 @@ func startZCodeAppServerWithArgs(
 				if level := sessionInfo.reasoningLevel(sel, req.Effort); level != "" {
 					sel["options"] = map[string]string{"reasoningLevel": level}
 				}
-				extraSend["modelSelection"] = sel
-				_, _ = callRPC(runCtx, "session/setModel", map[string]any{
+				modelResp, err := callRPC(runCtx, "session/setModel", map[string]any{
 					"sessionId": sid,
 					"model":     sel,
 				})
+				if err != nil {
+					return fmt.Errorf("zcode session/setModel failed (request not sent): %w", err)
+				}
+				if modelResp.Error != nil {
+					return fmt.Errorf("zcode session/setModel (request not sent): %s. Check the selected model and sign-in in ZCode", modelResp.Error.Message)
+				}
+				extraSend["modelSelection"] = sel
+			} else if model := strings.TrimSpace(req.Model); model != "" && (sessionInfo.AvailableModels != nil || strings.Contains(model, "::")) {
+				return fmt.Errorf("zcode model %q is unavailable in the current CLI registry. Check sign-in (/login) or provider settings in ZCode, or choose an available model. Request not sent", model)
 			}
 
 			turnSubmitted.Store(true)
@@ -1636,6 +1649,11 @@ func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
 		if info.DefaultProvider == "" && obj.Settings.Model.LastUsed != nil {
 			info.DefaultProvider = strings.TrimSpace(obj.Settings.Model.LastUsed.ProviderID)
 		}
+		// A supplied empty catalog is authoritative; nil means an older
+		// server omitted it. Preserve that distinction after filtering entries.
+		if obj.Settings.Model.Available != nil {
+			info.AvailableModels = make([]zcodeModelRef, 0, len(obj.Settings.Model.Available))
+		}
 		for _, item := range obj.Settings.Model.Available {
 			prov, mid := strings.TrimSpace(item.ProviderID), strings.TrimSpace(item.ModelID)
 			if item.Ref != nil {
@@ -1718,11 +1736,37 @@ func resolveZCodeModelSelection(rawModel string, available []zcodeModelRef, defa
 	if modelID == "" {
 		return nil, false
 	}
-	if prov, id, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
-		return map[string]any{
-			"providerId": strings.TrimSpace(prov),
-			"modelId":    strings.TrimSpace(id),
-		}, true
+	// A qualified choice binds to the selected provider. Resolve model
+	// spelling from the live catalog without falling back to another provider.
+	resolveQualified := func(provider, id string) (map[string]any, bool) {
+		provider, id = strings.TrimSpace(provider), strings.TrimSpace(id)
+		if provider == "" || id == "" {
+			return nil, false
+		}
+		if available == nil {
+			// Older servers do not advertise available models. Let setModel
+			// validate the complete selection before sending any request.
+			return map[string]any{"providerId": provider, "modelId": id}, true
+		}
+		var canonical string
+		for _, entry := range available {
+			if entry.ProviderID != provider || !strings.EqualFold(entry.ModelID, id) {
+				continue
+			}
+			if entry.ModelID == id {
+				return map[string]any{"providerId": entry.ProviderID, "modelId": entry.ModelID}, true
+			}
+			if canonical == "" {
+				canonical = entry.ModelID
+			}
+		}
+		if canonical != "" {
+			return map[string]any{"providerId": provider, "modelId": canonical}, true
+		}
+		return nil, false
+	}
+	if prov, id, ok := strings.Cut(modelID, "::"); ok {
+		return resolveQualified(prov, id)
 	}
 	defaultProvider = strings.TrimSpace(defaultProvider)
 	// Only unqualified IDs are eligible for plan preference. Within the
@@ -1752,13 +1796,10 @@ func resolveZCodeModelSelection(rawModel string, available []zcodeModelRef, defa
 	}
 	// Check slash-qualified providerId/modelId only after catalog lookup so models
 	// whose own ID contains '/' (e.g. openrouter's "openai/gpt-4o") match verbatim first.
-	if prov, id, ok := strings.Cut(modelID, "/"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
-		return map[string]any{
-			"providerId": strings.TrimSpace(prov),
-			"modelId":    strings.TrimSpace(id),
-		}, true
+	if prov, id, ok := strings.Cut(modelID, "/"); ok {
+		return resolveQualified(prov, id)
 	}
-	if defaultProvider != "" {
+	if available == nil && defaultProvider != "" {
 		return map[string]any{
 			"providerId": defaultProvider,
 			"modelId":    modelID,

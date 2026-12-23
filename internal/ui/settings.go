@@ -1174,7 +1174,12 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 	ui.Box().Key("agent-toggle").Disabled(!installed).Style(s.NoShrink(true)).Children(func() {
 		swSig := ui.NewSignal(enabled)
 		components.Switch(pal, "sw-agent-"+string(prov), swSig, a.tf("settings.agents.toggle", map[string]any{"agent": m.Name}), func(next bool) {
-			if !next && a.enabledAgentCount() <= 1 {
+			if next && !a.agentModelReady(prov, a.defaultModelIDFor(prov)) {
+				swSig.Set(false)
+				a.toast(a.t("settings.agents.zcodeModelUnavailable"))
+				return
+			}
+			if !next && a.enabledAgentCount() <= 1 && a.agentModelReady(prov, a.defaultModelIDFor(prov)) {
 				swSig.Set(true)
 				a.toast(a.t("settings.agents.keepOne"))
 				return
@@ -1352,14 +1357,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 								})
 								if installed && !inWSL {
 									a.renderAgentInlineVersionMeta(pal, updEntry)
-									if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
-										switch auth.State {
-										case agent.AuthStateAuthenticated:
-											components.Badge(pal.SuccessBg, pal.Success, a.t("settings.agents.authReady"))
-										case agent.AuthStateUnauthenticated:
-											components.Badge(pal.WarningBg, pal.Warning, a.t("settings.agents.authMissing"))
-										}
-									}
+									a.renderAgentAuth(pal, prov)
 								} else if !installed && !inWSL && known {
 									a.renderAgentInlineInstallMeta(pal, updEntry)
 								}

@@ -346,7 +346,7 @@ func (info zcodeSessionInfo) modelSelection(req RunRequest) (map[string]any, boo
 	model := strings.TrimSpace(req.Model)
 	sessionProvider := strings.TrimSpace(info.DefaultProvider)
 	provider := sessionProvider
-	if model == "" || req.wsl != nil || strings.Contains(model, "::") || (provider != "" && len(info.AvailableModels) != 0) {
+	if model == "" || req.wsl != nil || strings.Contains(model, "::") || info.AvailableModels != nil {
 		return resolveZCodeModelSelection(model, info.AvailableModels, provider)
 	}
 	base, _ := zcodeHomeDir(req)
@@ -355,7 +355,7 @@ func (info zcodeSessionInfo) modelSelection(req RunRequest) (map[string]any, boo
 		if provider == "" {
 			provider = zcodeDefaultProvider(configs)
 		}
-		if len(info.AvailableModels) == 0 {
+		if info.AvailableModels == nil {
 			for _, ch := range zcodeModelChoices(configs) {
 				if ch.BareID == "" || !strings.EqualFold(model, ch.BareID) {
 					continue

@@ -24,7 +24,7 @@ func (a *App) enabledModels() []modelOption {
 func (a *App) enabledAgentCount() int {
 	n := 0
 	for _, m := range availableModels {
-		if a.canSelectAgent(m.Provider) {
+		if a.canSelectAgent(m.Provider) && a.agentModelReady(m.Provider, a.defaultModelIDFor(m.Provider)) {
 			n++
 		}
 	}
@@ -42,6 +42,12 @@ func (a *App) completeOnboarding() {
 				}
 				return
 			}
+		}
+	}
+	// Do not add an agent with an unusable selected account during setup.
+	for _, m := range availableModels {
+		if a.EnabledAgents[m.Provider] && !a.agentModelReady(m.Provider, a.defaultModelIDFor(m.Provider)) {
+			a.EnabledAgents[m.Provider] = false
 		}
 	}
 	a.ShowOnboarding = false
@@ -289,7 +295,8 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 			for _, item := range availableModels {
 				m := item
 				known, installed := a.isCLIInstalled(m.Provider)
-				checked := installed && a.EnabledAgents[m.Provider]
+				ready := a.agentModelReady(m.Provider, a.defaultModelIDFor(m.Provider))
+				checked := installed && ready && a.EnabledAgents[m.Provider]
 				cardAttrs := []s.Attr{
 					s.Width(s.Fill),
 					s.Padding(10, 14),
@@ -315,6 +322,10 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 					Label(m.Name).
 					Style(cardAttrs...).
 					OnClick(func() {
+						if !checked && !ready {
+							// The nested sign-in/model action owns its feedback.
+							return
+						}
 						a.EnabledAgents[m.Provider] = !checked
 						a.markOnboarding()
 					})
@@ -343,6 +354,10 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 								if known {
 									if installed {
 										components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
+										a.renderAgentAuth(pal, m.Provider)
+										if m.Provider == ProviderZCode && !ready && len(a.modelsForProvider(m.Provider)) > 0 {
+											a.renderAgentModelPickerButton(pal, m)
+										}
 									} else {
 										components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
 									}
@@ -361,7 +376,7 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 						s.Justify(s.Center),
 						s.NoShrink(true),
 					}
-					if !installed {
+					if !installed || !ready {
 						chkAttrs = append(chkAttrs, s.Opacity(0.5))
 					}
 					if checked {
