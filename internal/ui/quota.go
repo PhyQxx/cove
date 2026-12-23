@@ -184,3 +184,14 @@ func (a *App) closeQuotaPolling() {
 		a.clearAgentQuota(p)
 	}
 }
+
+// Successful BigModel OAuth may replace a previously failed cached reading.
+// Only invalidate ZCode's opt-in entry; the normal quota reader and rate-limit
+// cooldown remain authoritative. A quota error never gates model access.
+func (a *App) refreshZCodeQuotaAfterLogin() {
+	if !a.quota.tracked[ProviderZCode] || a.quota.closed {
+		return
+	}
+	a.clearAgentQuota(ProviderZCode)
+	a.refreshAgentQuotas(false)
+}

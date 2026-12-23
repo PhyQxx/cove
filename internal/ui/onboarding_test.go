@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -346,5 +347,53 @@ func TestOnboardingACPAgents(t *testing.T) {
 		app.Sync()
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-settings-copilot-zh-dark.png"), tester.Image())
+	}
+}
+
+func TestOnboardingZCodeLoginDoesNotToggleOrToast(t *testing.T) {
+	mockCLIPath(t, ProviderZCode)
+	a := NewApp()
+	defer a.Close()
+	a.DisableLiveTerminal()
+	a.ApplyPreferences("", config.DefaultPreferences())
+	a.RefreshCLIStatus()
+	a.DefaultModels[ProviderZCode] = "account:bigmodel-individual-coding-plan::GLM-5.3-Flash"
+	c := a.workspaceCatalog(modelCatalogKey{ProviderZCode, ""}, a.CLIStatus[agent.ProviderZCode])
+	c.verified = true
+	c.models = []agent.ModelChoice{}
+	started := make(chan struct{}, 1)
+	a.zcodeLoginFn = func(ctx context.Context, _ string) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	tt := ui.NewTester(a.View, 1320, 840)
+	tt.SetLocale("zh-Hans")
+	if err := tt.Click("继续"); err != nil {
+		t.Fatal(err)
+	}
+	if a.enabledAgentCount() != 0 {
+		t.Fatal("unverified Agent must not count as selected")
+	}
+	if err := tt.Click(a.t("settings.agents.zcodeLogin")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("nested login did not start")
+	}
+	tt.Advance(280 * time.Millisecond)
+	if !tt.HasText(a.t("settings.agents.zcodeReauthorizationPending")) {
+		t.Fatal("missing pending authorization status")
+	}
+	if tt.HasText(a.t("settings.agents.zcodeModelUnavailable")) {
+		t.Fatalf("unexpected toast during login")
+	}
+	if a.enabledAgentCount() != 0 {
+		t.Fatal("pending authorization must not count as ready")
+	}
+	if a.zcodeLoginCancel != nil {
+		a.zcodeLoginCancel()
 	}
 }

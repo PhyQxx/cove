@@ -471,3 +471,36 @@ func TestQuotaStatusDistinguishesKeychainAndNoPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestZCodeQuotaRefreshAfterAuthorization(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderZCode: {Installed: true, Path: "/mock/zcode"}}
+	called := make(chan agent.Provider, 2)
+	a.quota.read = func(ctx context.Context, status agent.CLIStatus) (agent.Quota, error) {
+		called <- status.Provider
+		return agent.Quota{}, agent.ErrQuotaUnavailable
+	}
+	a.quota.tracked = map[Provider]bool{}
+	a.refreshZCodeQuotaAfterLogin()
+	select {
+	case <-called:
+		t.Fatal("must not enable quota without consent")
+	default:
+	}
+	a.quota.tracked[ProviderZCode] = true
+	old := &quotaEntry{cliPath: "/mock/zcode", checkedAt: time.Now(), err: agent.ErrQuotaUnavailable}
+	a.quota.entries = map[Provider]*quotaEntry{ProviderZCode: old}
+	a.refreshZCodeQuotaAfterLogin()
+	select {
+	case p := <-called:
+		if p != agent.ProviderZCode {
+			t.Fatal(p)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("authorization must refresh tracked quota immediately")
+	}
+	if a.quota.entries[ProviderZCode] == old {
+		t.Fatal("old quota result must be invalidated")
+	}
+}

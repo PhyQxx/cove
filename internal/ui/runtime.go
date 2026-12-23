@@ -250,6 +250,8 @@ type modelCatalog struct {
 	status        agent.CLIStatus
 	models        []agent.ModelChoice
 	loading       bool
+	verified      bool
+	failed        bool
 }
 
 func (a *App) workspaceCatalog(key modelCatalogKey, status agent.CLIStatus) *modelCatalog {
@@ -367,14 +369,23 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 		case p == ProviderHermes:
 			models, err = agent.FetchHermesModels()
 		case p == ProviderZCode:
-			models, err = agent.FetchZCodeModels()
+			models, err = agent.ProbeZCodeCatalog(ctx, status.Path)
 		}
 		a.runOnUI(func() {
 			catalog.loading = false
-			if err != nil || a.CLIStatus[provider] != status || a.modelCatalogs[key] != catalog {
+			if a.CLIStatus[provider] != status || a.modelCatalogs[key] != catalog {
 				return
 			}
-			if len(models) == 0 {
+			if p == ProviderZCode {
+				catalog.verified = err == nil
+				catalog.failed = err != nil
+				if err != nil {
+					models = nil
+				}
+				a.markOnboarding()
+			} else if err != nil {
+				return
+			} else if len(models) == 0 {
 				models = agent.DefaultModels(provider)
 			}
 			catalog.models = models
@@ -410,6 +421,7 @@ func (a *App) RefreshCLIStatus() {
 			}
 			a.runOnUI(func() {
 				a.CLIAuth = auth
+				delete(a.modelCatalogs, modelCatalogKey{ProviderZCode, ""})
 				a.applyCLIStatus(status)
 				a.RefreshModelCatalogs()
 			})

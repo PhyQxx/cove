@@ -1633,6 +1633,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					if selectedEffort == "" {
 						selectedEffort = a.defaultEffortFor(model.Provider)
 					}
+					ready := a.agentModelReady(model.Provider, selectedModelID)
+					if !ready {
+						ui.Text(a.t("settings.agents.zcodeModelUnavailable")).Style(style.FontSize(12), style.TextColor(pal.Warning))
+					}
 					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, compact) + a.speedSuffix(tab.NewServiceTier)
 					startLabel := a.t("blank.startWorktree")
 					switch effectiveMode {
@@ -1809,6 +1813,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							}
 							components.PrimaryButton(pal, startLabel, icons.send).
 								Key("blank-start-" + tab.ID).
+								Disabled(!ready).
 								OnClick(func() {
 									a.createThreadInTab(pane, tab)
 									a.Sync()
