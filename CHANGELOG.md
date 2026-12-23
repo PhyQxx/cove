@@ -4,6 +4,44 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## mobile-v0.8.1 (2026-12-23)
+
+### iOS
+
+Changes since `mobile-v0.8.0`.
+
+- fix(bots,mobile): resolve audited mobile Bot bugs across Go backend, iOS, and Android (#378)
+- fix(mobile,bots): clear bot composers on send and sync resident bot runs to desktop (#377)
+- fix(bots): reload updated MCP servers without restarting (#371)
+- ci: run UI tests in parallel and wait for remote queue completion (#366)
+- feat(bots): add six MCP connector presets and group apps by use case (#361)
+- fix(chat): render Codex annotations and preserve ACP resources (#360)
+- feat(chat): show session timers above the composer (#344)
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(bots): overhaul auto memory distillation, tidy catch-up, and idle auto-reset (#337)
+- feat(git,ui): support composite virtual worktrees for multi-repo workspaces (#332)
+- feat(ui): forward messages between local and connected sessions (#319)
+- feat(bots): support message queuing and steering for local and remote bots (#307)
+
+### Android
+
+Changes since `mobile-v0.8.0`.
+
+- fix(bots,mobile): resolve audited mobile Bot bugs across Go backend, iOS, and Android (#378)
+- fix(mobile,bots): clear bot composers on send and sync resident bot runs to desktop (#377)
+- fix(bots): reload updated MCP servers without restarting (#371)
+- ci: run UI tests in parallel and wait for remote queue completion (#366)
+- feat(bots): add six MCP connector presets and group apps by use case (#361)
+- fix(chat): render Codex annotations and preserve ACP resources (#360)
+- feat(chat): show session timers above the composer (#344)
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(bots): overhaul auto memory distillation, tidy catch-up, and idle auto-reset (#337)
+- feat(git,ui): support composite virtual worktrees for multi-repo workspaces (#332)
+- feat(ui): forward messages between local and connected sessions (#319)
+- feat(bots): support message queuing and steering for local and remote bots (#307)
+
 ## v0.55.1 (2026-12-23)
 
 Changes since `v0.55.0`.
