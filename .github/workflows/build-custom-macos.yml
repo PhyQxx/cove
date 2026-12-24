@@ -2,9 +2,17 @@ name: Build Custom macOS
 
 # Mirrors the official release.yml build infrastructure — GitHub-hosted
 # macos-latest runners with a verify-before-release gate — while keeping this
-# fork's own delivery flow: manual dispatch, build-time upstream sync, and
-# custom releases the in-app updater pulls from (DefaultRepo = PhyQxx/cove).
+# fork's own delivery flow: tag-triggered or manual custom releases that the
+# in-app updater pulls from (DefaultRepo = PhyQxx/cove).
+#
+# - Pushing a v*.*.*-custom.* tag builds and publishes exactly that tag
+#   (official-style; no upstream sync — tag the commit you want).
+# - Manual dispatch instead syncs the latest upstream/main first and derives
+#   the version from the latest official tag + custom.<run-number>.
 on:
+  push:
+    tags:
+      - "v*.*.*-custom.*"
   workflow_dispatch:
     inputs:
       version:
@@ -30,17 +38,19 @@ jobs:
     runs-on: macos-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      head_sha: ${{ steps.sync.outputs.head_sha }}
+      # Dispatch: the locally merged (and pushed) HEAD. Tag push: the tagged commit.
+      head_sha: ${{ steps.sync.outputs.head_sha || github.sha }}
     steps:
-      - name: Checkout custom branch
+      - name: Checkout release ref
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ env.CUSTOM_BRANCH }}
+          ref: ${{ github.ref_name }}
           fetch-depth: 0
           token: ${{ secrets.SYNC_PAT || github.token }}
 
       - name: Sync latest official upstream
         id: sync
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -74,7 +84,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -n "${{ inputs.version }}" ]]; then
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            # Tag push: the pushed tag is the release version, official-style.
+            VERSION="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
             VERSION="${{ inputs.version }}"
           else
             # Latest official desktop release reachable from the merged tree. The
