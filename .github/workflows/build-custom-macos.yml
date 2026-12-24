@@ -36,12 +36,14 @@ jobs:
           - arm64
           - amd64
         include:
-          # macos-latest (macOS 26) arm64 hosted runners are frequently
-          # saturated; macos-15 is a separate arm64 pool that queues faster.
+          # Both legs build on the local self-hosted Mac (package-macos.sh
+          # cross-compiles via GOARCH). GitHub-hosted macOS pools stay as the
+          # manual fallback: swap runs-on back to macos-15 / macos-latest when
+          # the local runner is offline.
           - arch: arm64
-            runs-on: macos-15
+            runs-on: [self-hosted, macOS, ARM64]
           - arch: amd64
-            runs-on: macos-latest
+            runs-on: [self-hosted, macOS, ARM64]
     runs-on: ${{ matrix.runs-on }}
     steps:
       - name: Checkout custom branch
