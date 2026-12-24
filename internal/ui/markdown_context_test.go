@@ -318,8 +318,8 @@ func TestUpdateModalReleaseNotesIsolatedFromActiveWorkspace(t *testing.T) {
 				break
 			}
 		}
-		if dest, ok := rnOpts.Resolve(ref); !ok || dest != "https://github.com/murongg/cove/issues/240" {
-			t.Fatalf("dark=%v: releaseNotes Resolve(#240) = (%q, %v), want murongg/cove#240", dark, dest, ok)
+		if dest, ok := rnOpts.Resolve(ref); !ok || dest != "https://github.com/PhyQxx/cove/issues/240" {
+			t.Fatalf("dark=%v: releaseNotes Resolve(#240) = (%q, %v), want PhyQxx/cove#240", dark, dest, ok)
 		}
 		if _, ok := rnOpts.LinkIcon("notes.txt", 12); ok {
 			t.Fatalf("dark=%v: expected releaseNotes LinkIcon to reject local file notes.txt", dark)

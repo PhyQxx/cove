@@ -1,20 +1,19 @@
 name: Build Custom macOS
 
+# Custom fork builds are triggered manually only. Each dispatch syncs the
+# latest official upstream code into my-custom first, builds macOS .app/.dmg/.zip
+# for both architectures, and publishes a GitHub Release so the in-app updater
+# (DefaultRepo = PhyQxx/cove) can pick it up.
 on:
-  push:
-    branches:
-      - my-custom
-    paths-ignore:
-      - '.github/workflows/sync-upstream.yml'
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional version label (defaults to <latest-tag>-custom.<short-sha>)"
+        description: "Optional version label (defaults to <latest-official-tag>-custom.<run-number>)"
         required: false
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-custom-macos-${{ github.ref }}
@@ -22,11 +21,15 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
+  UPSTREAM_REPO: https://github.com/murongg/cove.git
+  CUSTOM_BRANCH: my-custom
 
 jobs:
   build-macos:
     name: Package macOS (${{ matrix.arch }})
     runs-on: macos-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,16 +37,46 @@ jobs:
           - arm64
           - amd64
     steps:
-      - name: Checkout
+      - name: Checkout custom branch
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          ref: ${{ env.CUSTOM_BRANCH }}
           fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || github.token }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Sync latest official upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "$UPSTREAM_REPO"
+          git fetch upstream main --tags
+
+          if git merge-base --is-ancestor "upstream/main" HEAD; then
+            echo "Branch is already up to date with upstream/main."
+          else
+            if ! git merge --no-edit "upstream/main"; then
+              CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+              git merge --abort || true
+              echo "::error::Merging upstream/main into ${CUSTOM_BRANCH} hit conflicts; resolve locally, push, and re-run this workflow."
+              echo "::error::Conflicting files: ${CONFLICTS//$'\n'/, }"
+              exit 1
+            fi
+            echo "Merged upstream/main ($(git rev-parse --short upstream/main))."
+            if ! git push origin "HEAD:${CUSTOM_BRANCH}" 2>push_err.log; then
+              # A racing sync (scheduled job or another dispatch) may have pushed
+              # first. Our merge already contains upstream latest, so keep building.
+              echo "::warning::Push of the upstream merge was rejected; building the locally merged HEAD. $(cat push_err.log)"
+            fi
+          fi
 
       - name: Resolve build version
         id: meta
@@ -53,11 +86,15 @@ jobs:
           if [[ -n "${{ inputs.version }}" ]]; then
             VERSION="${{ inputs.version }}"
           else
-            BASE_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo 'v0.0.0')"
-            SHORT_SHA="$(git rev-parse --short HEAD)"
-            VERSION="${BASE_TAG}-custom.${SHORT_SHA}"
+            # Latest official desktop release reachable from the merged tree. The
+            # exact 3-segment pattern excludes our own -custom.* tags and mobile
+            # ios-/android-/mobile- tags, so the base always tracks official.
+            OFFICIAL_TAG="$(git tag --merged HEAD --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+            [[ -n "$OFFICIAL_TAG" ]] || OFFICIAL_TAG="v0.0.0"
+            VERSION="${OFFICIAL_TAG}-custom.${{ github.run_number }}"
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Building custom version ${VERSION}"
 
       - name: Package macOS .app, .dmg, and .zip (ad-hoc signed)
         run: |
@@ -73,3 +110,40 @@ jobs:
             dist/*.zip
           retention-days: 14
           if-no-files-found: error
+
+  release:
+    name: Publish custom release
+    needs: build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-macos.outputs.version }}
+          name: Cove Custom ${{ needs.build-macos.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          # A tag containing "-" is shown as a prerelease in the UI, but
+          # make_latest forces GitHub's /releases/latest endpoint (what the
+          # in-app updater queries) to return this release.
+          prerelease: true
+          make_latest: "true"
+          body: |
+            Custom fork build of Cove ${{ needs.build-macos.outputs.version }}.
+
+            Tracks the latest official release plus the `my-custom` changes.
+            Install the `.dmg` manually, or update in-app from an earlier
+            custom build (Settings -> Software updates).
+          files: release-assets/*
