@@ -4,6 +4,26 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## mobile-v0.9.0 (2026-12-24)
+
+### iOS
+
+Changes since `mobile-v0.8.1`.
+
+- perf(mobile): paginate chat history and compress snapshots (#396)
+- fix(git): preserve Jujutsu bookmarks in PR workflows (#395)
+- fix(ui): move input predictions to Chat settings (#379)
+
+### Android
+
+Changes since `mobile-v0.8.1`.
+
+- perf(mobile): paginate chat history and compress snapshots (#396)
+- fix(git): preserve Jujutsu bookmarks in PR workflows (#395)
+- fix(android): coalesce SSE notification intents with refresh (#386)
+- fix(android): reject malformed pairing QR percent escapes (#385)
+- fix(ui): move input predictions to Chat settings (#379)
+
 ## v0.57.0 (2026-12-24)
 
 Changes since `v0.56.0`.
