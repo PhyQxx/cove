@@ -4,6 +4,16 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.57.0 (2026-12-24)
+
+Changes since `v0.56.0`.
+
+- perf(mobile): paginate chat history and compress snapshots (#396)
+- fix(git): preserve Jujutsu bookmarks in PR workflows (#395)
+- fix(chat): simplify background tasks and confirm OpenCode exits (#394)
+- fix(ui): restore desktop panel sizes across restarts (#393)
+- feat(agents): show progress for parallel CLI updates (#392)
+
 ## v0.56.0 (2026-12-23)
 
 Changes since `v0.55.1`.
