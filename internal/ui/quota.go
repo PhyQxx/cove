@@ -33,6 +33,14 @@ func (a *App) StartQuotaPolling() {
 	a.refreshAgentQuotas(false)
 }
 
+// quotaListable reports whether the account-usage popover should list the
+// provider: the agent must be enabled in the workspace and opted in to quota
+// tracking. Disabled agents keep their tracking preference but are neither
+// listed nor polled in the background.
+func (a *App) quotaListable(p Provider) bool {
+	return a.EnabledAgents[p] && a.quota.tracked[p]
+}
+
 func (a *App) setAgentQuotaTracking(provider Provider, enabled bool) {
 	if enabled == a.quota.tracked[provider] || a.quota.closed || (enabled && !agent.SupportsQuota(agent.Provider(provider))) {
 		return
@@ -83,7 +91,7 @@ func (a *App) refreshAgentQuotas(force bool) {
 		p := model.Provider
 		status := a.CLIStatus[agent.Provider(p)]
 		entry := a.quota.entries[p]
-		eligible := a.quota.tracked[p] && status.Installed
+		eligible := a.quotaListable(p) && status.Installed
 		if entry != nil && (!eligible || entry.cliPath != status.Path) {
 			a.clearAgentQuota(p)
 			entry = nil

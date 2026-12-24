@@ -1187,6 +1187,8 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 			a.EnabledAgents[prov] = next
 			if next {
 				a.offerHistory(prov)
+				// A disabled agent keeps its tracking opt-in; resume quota polling now.
+				a.refreshAgentQuotas(false)
 			}
 			a.savePreferences()
 			a.markSettings()
