@@ -27,7 +27,6 @@ env:
 jobs:
   build-macos:
     name: Package macOS (${{ matrix.arch }})
-    runs-on: macos-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
     strategy:
@@ -36,6 +35,14 @@ jobs:
         arch:
           - arm64
           - amd64
+        include:
+          # macos-latest (macOS 26) arm64 hosted runners are frequently
+          # saturated; macos-15 is a separate arm64 pool that queues faster.
+          - arch: arm64
+            runs-on: macos-15
+          - arch: amd64
+            runs-on: macos-latest
+    runs-on: ${{ matrix.runs-on }}
     steps:
       - name: Checkout custom branch
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
