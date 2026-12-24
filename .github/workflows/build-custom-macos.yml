@@ -1,9 +1,9 @@
 name: Build Custom macOS
 
-# Custom fork builds are triggered manually only. Each dispatch syncs the
-# latest official upstream code into my-custom first, builds macOS .app/.dmg/.zip
-# for both architectures, and publishes a GitHub Release so the in-app updater
-# (DefaultRepo = PhyQxx/cove) can pick it up.
+# Mirrors the official release.yml build infrastructure — GitHub-hosted
+# macos-latest runners with a verify-before-release gate — while keeping this
+# fork's own delivery flow: manual dispatch, build-time upstream sync, and
+# custom releases the in-app updater pulls from (DefaultRepo = PhyQxx/cove).
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: build-custom-macos-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CGO_ENABLED: "0"
@@ -25,26 +25,12 @@ env:
   CUSTOM_BRANCH: my-custom
 
 jobs:
-  build-macos:
-    name: Package macOS (${{ matrix.arch }})
+  verify:
+    name: Verify Before Release
+    runs-on: macos-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - arm64
-          - amd64
-        include:
-          # Both legs build on the local self-hosted Mac (package-macos.sh
-          # cross-compiles via GOARCH). GitHub-hosted macOS pools stay as the
-          # manual fallback: swap runs-on back to macos-15 / macos-latest when
-          # the local runner is offline.
-          - arch: arm64
-            runs-on: [self-hosted, macOS, ARM64]
-          - arch: amd64
-            runs-on: [self-hosted, macOS, ARM64]
-    runs-on: ${{ matrix.runs-on }}
+      head_sha: ${{ steps.sync.outputs.head_sha }}
     steps:
       - name: Checkout custom branch
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -53,13 +39,8 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.SYNC_PAT || github.token }}
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
       - name: Sync latest official upstream
+        id: sync
         shell: bash
         run: |
           set -euo pipefail
@@ -82,10 +63,11 @@ jobs:
             echo "Merged upstream/main ($(git rev-parse --short upstream/main))."
             if ! git push origin "HEAD:${CUSTOM_BRANCH}" 2>push_err.log; then
               # A racing sync (scheduled job or another dispatch) may have pushed
-              # first. Our merge already contains upstream latest, so keep building.
+              # first. Our merge already contains upstream latest, so keep going.
               echo "::warning::Push of the upstream merge was rejected; building the locally merged HEAD. $(cat push_err.log)"
             fi
           fi
+          echo "head_sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve build version
         id: meta
@@ -105,10 +87,44 @@ jobs:
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "Building custom version ${VERSION}"
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet & Test
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+  build-macos:
+    name: Package macOS (${{ matrix.arch }})
+    needs: verify
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64
+          - amd64
+    steps:
+      - name: Checkout synced release commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ needs.verify.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: Package macOS .app, .dmg, and .zip (ad-hoc signed)
         run: |
           chmod +x scripts/package-macos.sh
-          ./scripts/package-macos.sh "${{ steps.meta.outputs.version }}" "${{ matrix.arch }}" dist
+          ./scripts/package-macos.sh "${{ needs.verify.outputs.version }}" "${{ matrix.arch }}" dist
 
       - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
@@ -122,7 +138,7 @@ jobs:
 
   release:
     name: Publish custom release
-    needs: build-macos
+    needs: [verify, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
@@ -141,16 +157,16 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.build-macos.outputs.version }}
-          name: Cove Custom ${{ needs.build-macos.outputs.version }}
-          target_commitish: ${{ github.sha }}
+          tag_name: ${{ needs.verify.outputs.version }}
+          name: Cove Custom ${{ needs.verify.outputs.version }}
+          target_commitish: ${{ needs.verify.outputs.head_sha }}
           # A tag containing "-" is shown as a prerelease in the UI, but
           # make_latest forces GitHub's /releases/latest endpoint (what the
           # in-app updater queries) to return this release.
           prerelease: true
           make_latest: "true"
           body: |
-            Custom fork build of Cove ${{ needs.build-macos.outputs.version }}.
+            Custom fork build of Cove ${{ needs.verify.outputs.version }}.
 
             Tracks the latest official release plus the `my-custom` changes.
             Install the `.dmg` manually, or update in-app from an earlier
