@@ -73,6 +73,13 @@ func runFixtureACPServer() {
 				}})
 				continue
 			}
+			if scenario == "antigravity_api_key" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
+					"protocolVersion": 1,
+					"authMethods":     []map[string]string{{"id": "oauth-personal"}, {"id": "gemini-api-key"}},
+				}})
+				continue
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
@@ -386,6 +393,17 @@ func runFixtureACPServer() {
 					"sessionId": sid,
 					"update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{
 						"type": "text", "text": "Hello via " + authMethod,
+					}},
+				}})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
+			if scenario == "antigravity_api_key" {
+				write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+					"sessionId": sid,
+					"update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{
+						"type": "text",
+						"text": fmt.Sprintf("pid=%d auth=%s key=%s", os.Getpid(), authMethod, os.Getenv("GEMINI_API_KEY")),
 					}},
 				}})
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
@@ -1812,4 +1830,154 @@ func TestConfigureACPSessionRetriesAntigravityTransientUnknownModel(t *testing.T
 			t.Fatalf("expected only initial set_model + set_config_option before cancel, got %d calls", calls)
 		}
 	})
+}
+
+func TestAntigravityACPGeminiAPIKeyAuth(t *testing.T) {
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "antigravity_api_key")
+	t.Setenv("GEMINI_API_KEY", "")
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	args := []string{"-test.run=^TestHelperACPServer$"}
+	workDir := t.TempDir()
+
+	runTurn := func(t *testing.T, pool *acpSessionPool, req RunRequest) (string, string) {
+		t.Helper()
+		var mu sync.Mutex
+		var text, errMsg strings.Builder
+		h, err := startAntigravityACPWithArgsAndPool(context.Background(), pool, exe, args, req, func(ev Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch ev.Kind {
+			case EventText:
+				text.WriteString(ev.Text)
+			case EventError:
+				errMsg.WriteString(ev.Err)
+			}
+		})
+		if err != nil {
+			return "", err.Error()
+		}
+		select {
+		case <-h.Done():
+		case <-time.After(10 * time.Second):
+			h.Cancel()
+			t.Fatal("timed out waiting for ACP turn")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return text.String(), errMsg.String()
+	}
+
+	// 1. Pooled worker authenticates with gemini-api-key and receives GEMINI_API_KEY.
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+
+	baseEnv := os.Environ()
+	out1, err1 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-agy-key",
+		WorktreePath: workDir,
+		Prompt:       "hello",
+		AuthMode:     AuthModeGeminiAPIKey,
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", "AIza-first-key"),
+	})
+	if err1 != "" {
+		t.Fatalf("expected api key turn to succeed, got error: %s", err1)
+	}
+	if !strings.Contains(out1, "auth=gemini-api-key") || !strings.Contains(out1, "key=AIza-first-key") {
+		t.Fatalf("unexpected api key response: %q", out1)
+	}
+
+	// 2. Rotating the API key recycles the pooled worker instead of reusing the old process.
+	out2, err2 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-agy-key",
+		WorktreePath: workDir,
+		Prompt:       "hello again",
+		AuthMode:     AuthModeGeminiAPIKey,
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", "AIza-second-key"),
+	})
+	if err2 != "" {
+		t.Fatalf("expected rotated api key turn to succeed, got error: %s", err2)
+	}
+	if !strings.Contains(out2, "auth=gemini-api-key") || !strings.Contains(out2, "key=AIza-second-key") {
+		t.Fatalf("unexpected rotated response: %q", out2)
+	}
+	if strings.Split(out1, " ")[0] == strings.Split(out2, " ")[0] {
+		t.Fatalf("expected rotated key to spawn a fresh worker PID, both got %q / %q", out1, out2)
+	}
+
+	// 3. Turning API key mode off recycles the pooled worker and skips gemini-api-key auth.
+	out3, err3 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-agy-key",
+		WorktreePath: workDir,
+		Prompt:       "back to account",
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", ""),
+	})
+	if err3 != "" {
+		t.Fatalf("expected default account turn to succeed, got error: %s", err3)
+	}
+	if !strings.Contains(out3, "auth= ") || !strings.Contains(out3, "key=") || strings.Contains(out3, "AIza-") {
+		t.Fatalf("expected account auth without API key, got %q", out3)
+	}
+
+	// 4. Missing GEMINI_API_KEY while AuthModeGeminiAPIKey is active returns a clear error.
+	_, err4 := runTurn(t, nil, RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: workDir,
+		Prompt:       "missing key",
+		AuthMode:     AuthModeGeminiAPIKey,
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", ""),
+	})
+	if !strings.Contains(strings.ToLower(err4), "api key") {
+		t.Fatalf("expected missing api key error, got %q", err4)
+	}
+}
+
+func TestFetchAntigravityModelsWithAPIKey(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("shell fixture test")
+	}
+	binDir := t.TempDir()
+	fakeAgy := filepath.Join(binDir, "agy")
+	script := `#!/bin/sh
+if [ "$1" = "--settings" ] && [ "$2" = '{"modelProvider":"gemini"}' ] && [ "$3" = "models" ]; then
+  if [ "$GEMINI_API_KEY" = "AIza-fake-models" ]; then
+    printf "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+    printf "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+    exit 0
+  fi
+  exit 2
+fi
+if [ "$1" = "models" ]; then
+  printf "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	apiModels, err := FetchAntigravityModelsWithAPIKey(context.Background(), "AIza-fake-models")
+	if err != nil {
+		t.Fatalf("FetchAntigravityModelsWithAPIKey: %v", err)
+	}
+	if len(apiModels) != 3 || apiModels[1].ID != "gemini-4-neon-high" {
+		t.Fatalf("expected Gemini API model catalog, got %+v", apiModels)
+	}
+
+	acctModels, err := FetchAntigravityModelsWithAPIKey(context.Background(), "")
+	if err != nil {
+		t.Fatalf("FetchAntigravityModels default: %v", err)
+	}
+	if len(acctModels) != 2 || acctModels[1].ID != "claude-opus-5-5-high" {
+		t.Fatalf("expected account model catalog, got %+v", acctModels)
+	}
 }

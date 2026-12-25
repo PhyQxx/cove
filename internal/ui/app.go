@@ -181,13 +181,16 @@ type App struct {
 	InputPredictions          bool
 	MobileSyncEnabled         bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
-	MobileSyncNetwork string
-	MobileQRModalOpen bool
-	CustomSyncURL     string
-	RelayEnabled      bool
-	RelayURL          string
-	RelaySecret       string
-	RelayHostID       string
+	MobileSyncNetwork    string
+	MobileQRModalOpen    bool
+	CustomSyncURL        string
+	RelayEnabled         bool
+	RelayURL             string
+	RelaySecret          string
+	RelayHostID          string
+	AntigravityUseAPIKey bool
+	AntigravityAPIKey    string
+	antigravityKeyEdit   bool
 
 	// One-way external workspace sync (Orca / T3 Code -> Cove).
 	ExternalSyncOnStartup       bool
@@ -485,6 +488,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.RelayEnabled = p.RelayEnabled
 	a.RelayURL = strings.TrimSpace(p.RelayURL)
 	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
+	a.AntigravityUseAPIKey = p.AntigravityUseAPIKey
+	if keyPath := config.AntigravityAPIKeyPath(a.PrefsPath); keyPath != "" {
+		if key, err := config.LoadAntigravityAPIKey(keyPath); err == nil {
+			a.AntigravityAPIKey = key
+		}
+	}
 	a.ExternalSyncOnStartup = p.ExternalSyncOnStartup
 	a.ExternalSyncSkipOrcaFolders = p.ExternalSyncSkipOrcaFolders
 	a.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
@@ -1466,6 +1475,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		DefaultModels:               defaultModels,
 		DefaultEfforts:              defaultEfforts,
 		DefaultModes:                defaultModes,
+		AntigravityUseAPIKey:        a.AntigravityUseAPIKey,
 		LastBaseBranches:            lastBaseBranches,
 		Repos:                       savedRepos,
 		Threads:                     savedThreads,

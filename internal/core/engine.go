@@ -836,6 +836,14 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	if e.hookServer != nil {
 		req.HookURL = e.hookServer.ThreadURL(th.ID)
 	}
+	if provider == agent.ProviderAntigravity && e.prefsPath != "" {
+		if prefs, loadErr := config.Load(e.prefsPath); loadErr == nil && prefs.AntigravityUseAPIKey {
+			req.AuthMode = agent.AuthModeGeminiAPIKey
+			if key, keyErr := config.LoadAntigravityAPIKey(config.AntigravityAPIKeyPath(e.prefsPath)); keyErr == nil && key != "" {
+				req.Environment = agent.WithEnvVar(os.Environ(), "GEMINI_API_KEY", key)
+			}
+		}
+	}
 	// Register the turn before Start, which may block or emit events synchronously.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	run := &activeRun{messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt}

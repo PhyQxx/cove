@@ -573,6 +573,7 @@ func (a *App) runBotStream(
 			}
 		}
 		handleReady := make(chan struct{})
+		a.applyAntigravityAuth(&req)
 
 		handle, startErr := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			textMu.Lock()
@@ -1216,6 +1217,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
+		a.applyAntigravityAuth(&req)
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
@@ -1326,6 +1328,7 @@ func (a *App) newDesktopMemoryExecutor() bots.AgentExecutor {
 		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
+		a.applyAntigravityAuth(&req)
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
