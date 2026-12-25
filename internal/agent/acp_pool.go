@@ -530,6 +530,9 @@ func startACPWithPool(
 	// The wrapped argv records the WSL distribution and Linux PATH. A warm
 	// worker belongs to the same executable, environment, and worktree.
 	sig := acpWorkerSignature(req.Provider, cmd.Path, cmd.Dir, cmd.Args, cfg.ExtraEnv)
+	if mode := strings.TrimSpace(req.AuthMode); mode != "" {
+		sig += "\x1fauth:" + mode
+	}
 	if req.SessionCacheGeneration != "" {
 		sig += "\x1f" + req.SessionCacheGeneration
 	}
@@ -881,6 +884,25 @@ func startACPWithPool(
 				init, err := worker.initialize(initCtx, req.Provider)
 				if err != nil {
 					return err
+				}
+				if cfg.AuthMethod != nil {
+					method, err := cfg.AuthMethod(init.RawResult)
+					if err != nil {
+						return err
+					}
+					if method != "" {
+						// Authenticate before creating or resuming a session; never open a login UI from ACP.
+						auth, err := worker.callRPC(initCtx, "authenticate", map[string]any{
+							"methodId": method,
+							"_meta":    map[string]bool{"headless": true},
+						})
+						if err != nil {
+							return fmt.Errorf("%s authenticate: %w", cfg.Label, err)
+						}
+						if auth.Error != nil {
+							return fmt.Errorf("%s authenticate: %s", cfg.Label, auth.Error.Message)
+						}
+					}
 				}
 				worker.canSteer = req.Provider == ProviderOhMyPi && init.Meta.Steering.Supported
 				emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})

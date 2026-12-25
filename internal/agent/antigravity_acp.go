@@ -2,8 +2,35 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 )
+
+// AuthModeGeminiAPIKey selects Antigravity's native Gemini Developer API key
+// ACP authentication method (`authenticate` with `methodId: "gemini-api-key"`).
+const AuthModeGeminiAPIKey = "gemini-api-key"
+
+func antigravityAuthMethod(raw json.RawMessage, authMode, apiKey string) (string, error) {
+	if !strings.EqualFold(strings.TrimSpace(authMode), AuthModeGeminiAPIKey) {
+		return "", nil
+	}
+	if strings.TrimSpace(apiKey) == "" {
+		return "", errors.New("Gemini API key mode is enabled for Antigravity, but no API key is configured")
+	}
+	type authMethod struct {
+		ID string `json:"id"`
+	}
+	var init struct {
+		AuthMethods []authMethod `json:"authMethods"`
+	}
+	_ = json.Unmarshal(raw, &init)
+	if len(init.AuthMethods) > 0 && !slices.Contains(init.AuthMethods, authMethod{ID: AuthModeGeminiAPIKey}) {
+		return "", errors.New("Antigravity CLI does not advertise gemini-api-key authentication")
+	}
+	return AuthModeGeminiAPIKey, nil
+}
 
 func buildAntigravityACPArgs(req RunRequest) []string {
 	args := []string{"acp"}
@@ -66,11 +93,14 @@ func startAntigravityACPWithArgsAndPool(
 ) (*RunHandle, error) {
 	mode := antigravityACPModeID(req)
 	return startACPWithPool(ctx, pool, binPath, acpConfig{
-		Label:          "agy acp",
-		ProviderName:   "Antigravity",
-		Args:           args,
-		ModeID:         mode,
-		ModePerTurn:    mode == "plan",
+		Label:        "agy acp",
+		ProviderName: "Antigravity",
+		Args:         args,
+		ModeID:       mode,
+		ModePerTurn:  mode == "plan",
+		AuthMethod: func(raw json.RawMessage) (string, error) {
+			return antigravityAuthMethod(raw, req.AuthMode, req.getenv("GEMINI_API_KEY"))
+		},
 		ResolveMode:    resolveACPMode("agy acp", req, onEvent),
 		FormatToolCall: formatAgyToolCall,
 		PreTurnHook: func(sessionID string) any {
