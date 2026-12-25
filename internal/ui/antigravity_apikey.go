@@ -81,7 +81,7 @@ func (a *App) SetAntigravityUseAPIKey(enabled bool) {
 	a.markOverlays()
 }
 
-// SaveAntigravityAPIKey stores rawKey in Cove's 0600 secret file alongside
+// SaveAntigravityAPIKey stores rawKey in Cove's private secret file alongside
 // preferences.json. Saving a key when none was stored yet enables API key mode.
 func (a *App) SaveAntigravityAPIKey(rawKey string) error {
 	key := strings.TrimSpace(rawKey)

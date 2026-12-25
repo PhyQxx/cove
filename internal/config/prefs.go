@@ -620,7 +620,7 @@ func Save(path string, p Preferences) error {
 	return nil
 }
 
-// AntigravityAPIKeyPath returns the isolated 0600 secret file path alongside
+// AntigravityAPIKeyPath returns the isolated private secret file path alongside
 // prefsPath used to store the user's Gemini API key for Antigravity without
 // ever writing the credential into preferences.json.
 func AntigravityAPIKeyPath(prefsPath string) string {
@@ -646,7 +646,8 @@ func LoadAntigravityAPIKey(path string) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
-// SaveAntigravityAPIKey persists apiKey atomically with 0600 permissions, or
+// SaveAntigravityAPIKey persists apiKey atomically with owner-only Unix permissions
+// or a protected Windows DACL (current user and SYSTEM), or
 // removes the file when apiKey is empty.
 func SaveAntigravityAPIKey(path, apiKey string) error {
 	if strings.TrimSpace(path) == "" {
@@ -671,18 +672,17 @@ func writeFileAtomicMode(path string, data []byte, dirPerm, filePerm os.FileMode
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	var f *os.File
+	var err error
+	if filePerm != 0 {
+		f, err = createPrivateTemp(dir, filepath.Base(path)+".tmp-*", filePerm)
+	} else {
+		f, err = os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	}
 	if err != nil {
 		return err
 	}
 	tmpName := f.Name()
-	if filePerm != 0 {
-		if err := f.Chmod(filePerm); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmpName)
-			return err
-		}
-	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpName)

@@ -314,13 +314,17 @@ func TestAntigravityAPIKeyPersistence(t *testing.T) {
 	if err != nil || got != secret {
 		t.Fatalf("LoadAntigravityAPIKey = (%q, %v), want (%q, nil)", got, err, secret)
 	}
-	st, err := os.Stat(keyPath)
-	if err != nil {
-		t.Fatalf("stat key file: %v", err)
+	assertPrivateKeyFile(t, keyPath)
+
+	// Replace an existing file and verify the replacement retains private access.
+	const replacement = "AIzaSyReplacementTestKey"
+	if err := SaveAntigravityAPIKey(keyPath, replacement); err != nil {
+		t.Fatalf("replace key: %v", err)
 	}
-	if perm := st.Mode().Perm(); perm&0o077 != 0 {
-		t.Fatalf("expected private permissions on key file, got %04o", perm)
+	if got, err := LoadAntigravityAPIKey(keyPath); err != nil || got != replacement {
+		t.Fatalf("replacement key did not round trip: %v", err)
 	}
+	assertPrivateKeyFile(t, keyPath)
 
 	if err := Save(prefsPath, Preferences{Onboarded: true, AntigravityUseAPIKey: true}); err != nil {
 		t.Fatalf("Save prefs: %v", err)
@@ -333,7 +337,7 @@ func TestAntigravityAPIKeyPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read prefs: %v", err)
 	}
-	if strings.Contains(string(rawPrefs), secret) {
+	if strings.Contains(string(rawPrefs), secret) || strings.Contains(string(rawPrefs), replacement) {
 		t.Fatalf("preferences.json must never contain the API key secret")
 	}
 
