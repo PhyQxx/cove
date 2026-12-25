@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1979,5 +1980,184 @@ exit 1
 	}
 	if len(acctModels) != 2 || acctModels[1].ID != "claude-opus-5-5-high" {
 		t.Fatalf("expected account model catalog, got %+v", acctModels)
+	}
+}
+
+func TestAntigravityACPRecoversOAuthAfterGeminiAPIKey(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("shell fixture test")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 required for fake agy acp fixture")
+	}
+
+	tmpDir := t.TempDir()
+	stateFile := filepath.Join(tmpDir, "auth-state")
+	fakeAgy := filepath.Join(tmpDir, "agy")
+	workDir := filepath.Join(tmpDir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+
+	// Simulate real agy acp: `authenticate` persists the active auth method across
+	// worker processes. When persisted auth is `gemini-api-key` and GEMINI_API_KEY
+	// is absent, `session/new` fails with "Authentication required" until
+	// `authenticate` switches back to `oauth-personal`.
+	script := `#!/usr/bin/env python3
+import json, os, sys
+
+state_file = ` + fmt.Sprintf("%q", stateFile) + `
+
+def read_auth():
+    try:
+        with open(state_file, "r") as f:
+            return f.read().strip() or "oauth-personal"
+    except FileNotFoundError:
+        return "oauth-personal"
+
+def write_auth(mode):
+    with open(state_file, "w") as f:
+        f.write(mode)
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": 1,
+            "authMethods": [
+                {"id": "oauth-personal", "name": "Continue with Google"},
+                {"id": "gemini-api-key", "name": "Gemini API key"},
+            ],
+        }})
+    elif method == "authenticate":
+        m = params.get("methodId", "")
+        if m == "gemini-api-key":
+            if not os.environ.get("GEMINI_API_KEY"):
+                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "GEMINI_API_KEY missing"}})
+                continue
+            write_auth("gemini-api-key")
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif m == "oauth-personal":
+            write_auth("oauth-personal")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"_meta": {"antigravity": {"tier": {"name": "Google AI Pro"}}}}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "unknown auth method"}})
+    elif method == "session/new":
+        active = read_auth()
+        if active == "gemini-api-key" and not os.environ.get("GEMINI_API_KEY"):
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
+            continue
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "sessionId": "sess-" + active,
+            "modes": {"currentModeId": "auto", "availableModes": [{"id": "auto", "name": "Auto"}]},
+        }})
+    elif method == "session/prompt":
+        active = read_auth()
+        sid = params.get("sessionId", "")
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "active=" + active}},
+        }})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+
+	runTurn := func(t *testing.T, pool *acpSessionPool, req RunRequest) (string, string) {
+		t.Helper()
+		var mu sync.Mutex
+		var text, errMsg strings.Builder
+		h, err := startAntigravityACPWithPool(context.Background(), pool, fakeAgy, req, func(ev Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch ev.Kind {
+			case EventText:
+				text.WriteString(ev.Text)
+			case EventError:
+				errMsg.WriteString(ev.Err)
+			}
+		})
+		if err != nil {
+			return "", err.Error()
+		}
+		select {
+		case <-h.Done():
+		case <-time.After(10 * time.Second):
+			h.Cancel()
+			t.Fatal("timed out waiting for ACP turn")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return text.String(), errMsg.String()
+	}
+
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+	baseEnv := os.Environ()
+
+	// 1. Run in Gemini API key mode; agy persists gemini-api-key auth.
+	out1, err1 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-recover",
+		WorktreePath: workDir,
+		Prompt:       "use api key",
+		AuthMode:     AuthModeGeminiAPIKey,
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", "AIza-test-key"),
+	})
+	if err1 != "" || !strings.Contains(out1, "active=gemini-api-key") {
+		t.Fatalf("step 1 (api key) = (%q, %q), want active=gemini-api-key", out1, err1)
+	}
+
+	// 2. Explicit AuthModeOAuthPersonal switches back to subscription even if
+	// GEMINI_API_KEY is still present in the inherited environment.
+	out2, err2 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-recover",
+		WorktreePath: workDir,
+		Prompt:       "back to subscription",
+		AuthMode:     AuthModeOAuthPersonal,
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", "AIza-inherited-env"),
+	})
+	if err2 != "" || !strings.Contains(out2, "active=oauth-personal") {
+		t.Fatalf("step 2 (oauth-personal) = (%q, %q), want active=oauth-personal", out2, err2)
+	}
+
+	// 3. Re-enter API key mode, then run with empty AuthMode and no GEMINI_API_KEY
+	// (e.g. after clearing the saved key). The ACP fallback must recover from
+	// "Authentication required" by switching back to oauth-personal.
+	out3, err3 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-recover",
+		WorktreePath: workDir,
+		Prompt:       "use api key again",
+		AuthMode:     AuthModeGeminiAPIKey,
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", "AIza-test-key"),
+	})
+	if err3 != "" || !strings.Contains(out3, "active=gemini-api-key") {
+		t.Fatalf("step 3 (api key again) = (%q, %q), want active=gemini-api-key", out3, err3)
+	}
+
+	out4, err4 := runTurn(t, pool, RunRequest{
+		Provider:     ProviderAntigravity,
+		ThreadID:     "th-recover",
+		WorktreePath: workDir,
+		Prompt:       "default after delete",
+		Environment:  WithEnvVar(baseEnv, "GEMINI_API_KEY", ""),
+	})
+	if err4 != "" || !strings.Contains(out4, "active=oauth-personal") {
+		t.Fatalf("step 4 (fallback recovery) = (%q, %q), want active=oauth-personal", out4, err4)
 	}
 }
