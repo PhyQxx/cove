@@ -212,6 +212,7 @@ type acpPersistentWorker struct {
 	modeMu   sync.Mutex
 	lastMode string
 	canSteer bool
+	initRaw  json.RawMessage
 
 	sink        acpTurnSink
 	stdoutEOF   chan struct{}
@@ -904,6 +905,7 @@ func startACPWithPool(
 						}
 					}
 				}
+				worker.initRaw = init.RawResult
 				worker.canSteer = req.Provider == ProviderOhMyPi && init.Meta.Steering.Supported
 				emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 			} else {
@@ -924,6 +926,17 @@ func startACPWithPool(
 			if session == nil || (wantSID != "" && wantSID != session.SessionID) {
 				worker.commands.reset()
 				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
+				if err != nil && isACPAuthRequiredError(err) && cfg.FallbackAuthMethod != nil {
+					if fallbackMethod := cfg.FallbackAuthMethod(worker.initRaw); fallbackMethod != "" {
+						auth, authErr := worker.callRPC(initCtx, "authenticate", map[string]any{
+							"methodId": fallbackMethod,
+							"_meta":    map[string]bool{"headless": true},
+						})
+						if authErr == nil && auth.Error == nil {
+							session, err = startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
+						}
+					}
+				}
 				if err != nil {
 					return err
 				}

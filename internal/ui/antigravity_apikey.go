@@ -36,7 +36,13 @@ func (a *App) antigravityEffectiveAPIKey() string {
 }
 
 func (a *App) applyAntigravityAuth(req *agent.RunRequest) {
-	if req == nil || req.Provider != agent.ProviderAntigravity || !a.AntigravityUseAPIKey {
+	if req == nil || req.Provider != agent.ProviderAntigravity {
+		return
+	}
+	if !a.AntigravityUseAPIKey {
+		if strings.TrimSpace(a.AntigravityAPIKey) != "" {
+			req.AuthMode = agent.AuthModeOAuthPersonal
+		}
 		return
 	}
 	req.AuthMode = agent.AuthModeGeminiAPIKey
