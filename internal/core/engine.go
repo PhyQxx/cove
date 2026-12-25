@@ -837,10 +837,15 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		req.HookURL = e.hookServer.ThreadURL(th.ID)
 	}
 	if provider == agent.ProviderAntigravity && e.prefsPath != "" {
-		if prefs, loadErr := config.Load(e.prefsPath); loadErr == nil && prefs.AntigravityUseAPIKey {
-			req.AuthMode = agent.AuthModeGeminiAPIKey
-			if key, keyErr := config.LoadAntigravityAPIKey(config.AntigravityAPIKeyPath(e.prefsPath)); keyErr == nil && key != "" {
-				req.Environment = agent.WithEnvVar(os.Environ(), "GEMINI_API_KEY", key)
+		if prefs, loadErr := config.Load(e.prefsPath); loadErr == nil {
+			key, keyErr := config.LoadAntigravityAPIKey(config.AntigravityAPIKeyPath(e.prefsPath))
+			if prefs.AntigravityUseAPIKey {
+				req.AuthMode = agent.AuthModeGeminiAPIKey
+				if keyErr == nil && key != "" {
+					req.Environment = agent.WithEnvVar(os.Environ(), "GEMINI_API_KEY", key)
+				}
+			} else if keyErr == nil && key != "" {
+				req.AuthMode = agent.AuthModeOAuthPersonal
 			}
 		}
 	}

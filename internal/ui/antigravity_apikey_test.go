@@ -125,8 +125,8 @@ func TestAntigravityAPIKeySettingsUI(t *testing.T) {
 			}
 			reqOff := agent.RunRequest{Provider: agent.ProviderAntigravity}
 			a.applyAntigravityAuth(&reqOff)
-			if reqOff.AuthMode != "" || len(reqOff.Environment) != 0 {
-				t.Fatalf("expected default auth when toggled off, got mode=%q env=%v", reqOff.AuthMode, reqOff.Environment)
+			if reqOff.AuthMode != agent.AuthModeOAuthPersonal || len(reqOff.Environment) != 0 {
+				t.Fatalf("expected oauth-personal auth without API key when toggled off, got mode=%q env=%v", reqOff.AuthMode, reqOff.Environment)
 			}
 
 			// 3. Toggle ON, then replace key and verify reload persistence.
