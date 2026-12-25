@@ -274,7 +274,9 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 	if errors.Is(err, remote.ErrDesktopRunMissing) && run.request.ThreadID != "" && !run.stop.Load() {
 		// The service releases its journal only after the final transcript commits.
 		// A missing journal with a pending request is safe to submit under its old ID.
-		startErr = a.background.client.Start(run.ctx, run.id, remote.DesktopRunRequest{RunRequest: run.request})
+		retryReq := run.request
+		a.applyAntigravityAuth(&retryReq)
+		startErr = a.background.client.Start(run.ctx, run.id, remote.DesktopRunRequest{RunRequest: retryReq})
 		err = startErr
 		if startErr == nil || errors.Is(startErr, remote.ErrDesktopStartUnknown) {
 			if run.stop.Load() {

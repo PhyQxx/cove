@@ -42,6 +42,14 @@ func (a *App) agentModelReady(prov Provider, model string) bool {
 }
 
 func (a *App) renderAgentAuth(p components.Palette, prov Provider) {
+	if prov == ProviderAntigravity && a.AntigravityUseAPIKey {
+		if strings.TrimSpace(a.AntigravityAPIKey) != "" {
+			components.Badge(p.SuccessBg, p.Success, a.t("settings.agents.antigravityAPIKeyBadge"))
+		} else {
+			components.Badge(p.WarningBg, p.Warning, a.t("settings.agents.antigravityAPIKeyMissingBadge"))
+		}
+		return
+	}
 	if prov != ProviderZCode {
 		if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
 			switch auth.State {

@@ -710,13 +710,28 @@ func parseCLIModels(raw, icon string, defaultEfforts []EffortOption) []ModelChoi
 // FetchAntigravityModels queries `agy models` to discover live models and
 // groups effort variants into clean families with Thinking effort submenus.
 func FetchAntigravityModels(ctx context.Context) ([]ModelChoice, error) {
+	return FetchAntigravityModelsWithAPIKey(ctx, "")
+}
+
+// FetchAntigravityModelsWithAPIKey queries `agy models`, routing through the
+// Gemini Developer API catalog via session-only `--settings` and GEMINI_API_KEY
+// when apiKey is non-empty (leaving ~/.gemini/antigravity-cli/settings.json untouched).
+func FetchAntigravityModelsWithAPIKey(ctx context.Context, apiKey string) ([]ModelChoice, error) {
 	bin, err := ResolveCLI("agy")
 	if err != nil {
 		return nil, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, "models")
+	apiKey = strings.TrimSpace(apiKey)
+	args := []string{"models"}
+	if apiKey != "" {
+		args = []string{"--settings", `{"modelProvider":"gemini"}`, "models"}
+	}
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	if apiKey != "" {
+		cmd.Env = WithEnvVar(os.Environ(), "GEMINI_API_KEY", apiKey)
+	}
 	process.HideConsoleWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {

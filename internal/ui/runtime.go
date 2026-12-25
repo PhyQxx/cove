@@ -356,6 +356,10 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 		return
 	}
 	catalog.loading = true
+	agyAPIKey := ""
+	if p == ProviderAntigravity {
+		agyAPIKey = a.antigravityEffectiveAPIKey()
+	}
 	go func() {
 		ctx := context.Background()
 		var models []agent.ModelChoice
@@ -366,7 +370,7 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 		case p == ProviderPi:
 			models, err = agent.FetchPiModels(ctx, status.Path)
 		case p == ProviderAntigravity:
-			models, err = agent.FetchAntigravityModels(ctx)
+			models, err = agent.FetchAntigravityModelsWithAPIKey(ctx, agyAPIKey)
 		case p == ProviderHermes:
 			models, err = agent.FetchHermesModels()
 		case p == ProviderZCode:
@@ -1092,6 +1096,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(th.ID)
 	}
+	a.applyAntigravityAuth(&req)
 
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
 
@@ -2782,6 +2787,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	if catalog := a.modeCatalog(th.Provider, dir); catalog != nil && len(catalog.modes) > 0 {
 		req.WorkspaceModes = append([]agent.PermissionOption(nil), catalog.modes...)
 	}
+	a.applyAntigravityAuth(&req)
 
 	// Show the command preview while the background launch resolves any
 	// installation-dependent arguments.
@@ -2804,6 +2810,11 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			"COVE_HOOK_URL="+a.HookServer.ThreadURL(th.ID),
 			"COVE_THREAD_ID="+th.ID,
 		)
+	}
+	if req.Provider == agent.ProviderAntigravity {
+		if key := a.antigravityEffectiveAPIKey(); key != "" {
+			env = append(env, "GEMINI_API_KEY="+key)
+		}
 	}
 	cli := a.CLIStatus[req.Provider]
 	if cli.InWSL() {
