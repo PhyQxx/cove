@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1625,7 +1626,25 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventCommands:
 		// A reported empty list differs from a session that has not reported yet.
-		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
+		// Preserve descriptions/hints already learned from pre-run discovery when
+		// a live system/init update reports command names only.
+		prevMeta := make(map[string]agent.SlashCommand, len(th.AvailableCommands))
+		for _, prev := range th.AvailableCommands {
+			prevMeta[strings.ToLower(prev.Name)] = prev
+		}
+		merged := make([]agent.SlashCommand, len(ev.Commands))
+		for i, cmd := range ev.Commands {
+			if prev, ok := prevMeta[strings.ToLower(cmd.Name)]; ok {
+				if cmd.Description == "" {
+					cmd.Description = prev.Description
+				}
+				if cmd.InputHint == "" {
+					cmd.InputHint = prev.InputHint
+				}
+			}
+			merged[i] = cmd
+		}
+		th.AvailableCommands = merged
 		if th.supportsGoal() {
 			th.goalFallback = ""
 		} else {
@@ -2444,13 +2463,51 @@ func (a *App) commitAndPushThread(th *Thread, modal CommitModalState) {
 	}()
 }
 
+func (a *App) supportsVSCodeNativeTabs() bool {
+	if a.vsCodeNativeTabsSupported != nil {
+		return *a.vsCodeNativeTabsSupported
+	}
+	return runtime.GOOS == "darwin"
+}
+
 func (a *App) openThreadInIDE(th *Thread) {
 	if th == nil || th.IsDemo || !th.hasWorkspaceDir() {
 		return
 	}
-	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
-		a.toast(a.tf("toast.editorError", map[string]any{"err": err.Error()}))
+	editorIdx := a.ExternalEditor
+	opts := git.EditorOptions{
+		NativeWindowTab: a.supportsVSCodeNativeTabs() && a.VSCodeNativeTab && editorIdx == 0,
 	}
+	path := th.WorktreePath
+	openFn := a.openEditorFunc
+	if openFn == nil {
+		openFn = git.OpenInEditorWithOptions
+	}
+	applyResult := func(notice git.EditorOpenNotice, err error) {
+		if err != nil {
+			a.toast(a.tf("toast.editorError", map[string]any{"err": err.Error()}))
+			return
+		}
+		switch notice {
+		case git.EditorNoticeNativeTabsDisabled:
+			a.toast(a.t("toast.editorNativeTabsDisabled"))
+		case git.EditorNoticeNativeTabsPermission:
+			a.toast(a.t("toast.editorNativeTabsPermission"))
+		}
+	}
+	// Run editor launches off the UI thread in live desktop windows so macOS
+	// native-tab automation never stalls UI frames; keep headless tests synchronous.
+	if a.Win != nil {
+		go func() {
+			notice, err := openFn(editorIdx, path, opts)
+			if err != nil || notice != git.EditorNoticeNone {
+				a.runOnUI(func() { applyResult(notice, err) })
+			}
+		}()
+		return
+	}
+	notice, err := openFn(editorIdx, path, opts)
+	applyResult(notice, err)
 }
 
 func (a *App) setThreadSession(th *Thread, sessionID string) {
@@ -2458,6 +2515,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		// Pi and ZCode discover worktree commands before the new session ID.
 		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
 			th.AvailableCommands = nil
+			th.claudeCommandsProbeKey = ""
 		}
 		if th.SessionID != "" {
 			a.discardGoalControls(th, true)

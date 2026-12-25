@@ -4,6 +4,21 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.58.0 (2026-12-25)
+
+Changes since `v0.57.0`.
+
+- fix(agent): read unified Grok Build quota via CLI usage command (#414)
+- feat(editor): open VS Code worktrees in native macOS window tabs (#413)
+- feat(ui): move sessions across projects, worktrees, and quick chats (#412)
+- fix(agent,ui): preload Claude slash commands before first turn (#410)
+- fix(ui,agent): add slash command and @ mention menus to bot composers (#411)
+- fix(ui): trigger slash command menu at cursor across multiline and inline input (#409)
+- fix(windows): prevent background git and CLI helpers from opening console windows (#408)
+- fix(agent): report Claude context usage from last API call (#407)
+- feat(chat): support multiple quotes in a reply (#400)
+- fix(ui): open HTML file links externally (#398)
+
 ## mobile-v0.9.0 (2026-12-24)
 
 ### iOS

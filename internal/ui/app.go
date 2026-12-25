@@ -63,20 +63,24 @@ type App struct {
 	chatLayout  *paneLayout
 
 	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
-	CommandPalette    CommandPaletteState
-	TabMenu           TabContextMenuState
-	repoMenu          repoMenuState
-	sessionMenu       sessionMenuState
-	RenameTab         RenameTabState
-	ConfirmDelete     ConfirmDeleteState
-	removingWorktrees map[string]bool
-	CommitModal       CommitModalState
-	NewWorktree       NewWorktreeModalState
-	FolderImport      FolderImportModalState
-	ModelPicker       ModelPickerState
-	SimplePicker      SimplePickerState
-	LangPicker        LangPickerState
-	FontPicker        FontPickerState
+	CommandPalette       CommandPaletteState
+	TabMenu              TabContextMenuState
+	repoMenu             repoMenuState
+	sessionMenu          sessionMenuState
+	RenameTab            RenameTabState
+	ConfirmDelete        ConfirmDeleteState
+	removingWorktrees    map[string]bool
+	CommitModal          CommitModalState
+	NewWorktree          NewWorktreeModalState
+	MoveSession          MoveSessionModalState
+	moveWorktreeDoneHook func(*Thread, error)
+	dragExpandCancel     func()
+	dragExpandKey        string
+	FolderImport         FolderImportModalState
+	ModelPicker          ModelPickerState
+	SimplePicker         SimplePickerState
+	LangPicker           LangPickerState
+	FontPicker           FontPickerState
 
 	analytics analyticsState
 
@@ -156,24 +160,26 @@ type App struct {
 	PrefsPath      string
 
 	// Settings page state & user preferences.
-	ShowSettings      bool
-	SettingsSection   int
-	SettingsSearch    string
-	WorkspaceName     string
-	ExternalEditor    int // 0 VS Code, 1 Cursor, 2 Zed
-	CompactDensity    bool
-	WorktreeRoot      string
-	DefaultBaseBranch string
-	RunSetupScript    bool
-	TmuxPersist       bool
-	NotifyApproval    bool
-	NotifyComplete    bool
-	HookPort          string
-	HideHookOutput    bool
-	BackgroundRuns    bool
-	PreventSleep      bool
-	InputPredictions  bool
-	MobileSyncEnabled bool
+	ShowSettings              bool
+	SettingsSection           int
+	SettingsSearch            string
+	WorkspaceName             string
+	ExternalEditor            int // 0 VS Code, 1 Cursor, 2 Zed
+	VSCodeNativeTab           bool
+	vsCodeNativeTabsSupported *bool // nil uses runtime.GOOS == "darwin"; overridable in tests
+	CompactDensity            bool
+	WorktreeRoot              string
+	DefaultBaseBranch         string
+	RunSetupScript            bool
+	TmuxPersist               bool
+	NotifyApproval            bool
+	NotifyComplete            bool
+	HookPort                  string
+	HideHookOutput            bool
+	BackgroundRuns            bool
+	PreventSleep              bool
+	InputPredictions          bool
+	MobileSyncEnabled         bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
 	MobileQRModalOpen bool
@@ -238,6 +244,7 @@ type App struct {
 	renderingThread       *Thread
 	renderingWorktreePath string
 	renderingMDOpts       *markdown.Options
+	openEditorFunc        func(editorIdx int, path string, opts git.EditorOptions) (git.EditorOpenNotice, error)
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
 	saveFileDialogFunc    func(defaultName string) (string, error)
 	revealFileFunc        func(path string)
@@ -308,6 +315,8 @@ type App struct {
 	deleteOpenCodeSchedule func(context.Context, string, string) error
 	pickHistoryDir         func(string) string
 	loadSessionTranscript  func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	fetchBotCommands       func(ctx context.Context, provider agent.Provider, cli agent.CLIStatus, dir string) ([]agent.SlashCommand, error)
+	fetchClaudeCommands    func(ctx context.Context, cli agent.CLIStatus, dir string) ([]agent.SlashCommand, error)
 	onDiffRefreshDone      func()
 }
 
@@ -404,6 +413,8 @@ func NewApp() *App {
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
+	a.fetchBotCommands = defaultFetchBotCommands
+	a.fetchClaudeCommands = agent.FetchClaudeCommands
 	return a
 }
 
@@ -416,6 +427,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.LocaleOverride = p.Locale
 	a.WorkspaceName = p.WorkspaceName
 	a.ExternalEditor = p.ExternalEditor
+	a.VSCodeNativeTab = p.VSCodeNativeTab
 	a.ThemeMode = p.ThemeMode
 	a.CompactDensity = p.CompactDensity
 	a.SidebarWidth = defaultSidebarWidth
@@ -764,32 +776,33 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 			seenThreadIDs[thID] = true
 			th := &Thread{
-				ID:           thID,
-				RepoID:       st.RepoID,
-				Title:        st.Title,
-				CustomTitle:  st.CustomTitle,
-				Branch:       st.Branch,
-				BaseBranch:   st.BaseBranch,
-				WorktreePath: st.WorktreePath,
-				Workspace:    wsMode,
-				Provider:     prov,
-				ModelID:      st.ModelID,
-				Effort:       st.Effort,
-				ServiceTier:  st.ServiceTier,
-				ModelLabel:   lbl,
-				ImportedDir:  st.ImportedDir,
-				SessionID:    st.SessionID,
-				analyticsDay: st.AnalyticsDay,
-				goal:         (*agent.Goal)(st.Goal),
-				Unread:       st.Unread,
-				TaskDone:     st.TaskDone,
-				Mode:         mode,
-				Status:       StatusReady,
-				ReviewNotes:  st.ReviewNotes,
-				Pinned:       st.Pinned,
-				IsDemo:       false,
-				Messages:     restoredMsgs,
-				Queue:        restoreQueue(st.Queue),
+				ID:               thID,
+				RepoID:           st.RepoID,
+				Title:            st.Title,
+				CustomTitle:      st.CustomTitle,
+				Branch:           st.Branch,
+				BaseBranch:       st.BaseBranch,
+				WorktreePath:     st.WorktreePath,
+				Workspace:        wsMode,
+				Provider:         prov,
+				ModelID:          st.ModelID,
+				Effort:           st.Effort,
+				ServiceTier:      st.ServiceTier,
+				ModelLabel:       lbl,
+				ImportedDir:      st.ImportedDir,
+				SessionID:        st.SessionID,
+				ContextCarryover: st.ContextCarryover,
+				analyticsDay:     st.AnalyticsDay,
+				goal:             (*agent.Goal)(st.Goal),
+				Unread:           st.Unread,
+				TaskDone:         st.TaskDone,
+				Mode:             mode,
+				Status:           StatusReady,
+				ReviewNotes:      st.ReviewNotes,
+				Pinned:           st.Pinned,
+				IsDemo:           false,
+				Messages:         restoredMsgs,
+				Queue:            restoreQueue(st.Queue),
 
 				HandoffSource:     st.HandoffSource,
 				HandoffGoal:       st.HandoffGoal,
@@ -1369,30 +1382,31 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			tuiStartedAt = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
 		}
 		savedThreads = append(savedThreads, config.SavedThread{
-			ID:           th.ID,
-			RepoID:       th.RepoID,
-			Title:        th.Title,
-			CustomTitle:  th.CustomTitle,
-			Branch:       th.Branch,
-			BaseBranch:   th.BaseBranch,
-			WorktreePath: th.WorktreePath,
-			Workspace:    string(th.workspaceMode()),
-			Provider:     string(th.Provider),
-			ModelID:      th.ModelID,
-			Effort:       th.Effort,
-			ServiceTier:  th.ServiceTier,
-			ModelLabel:   th.ModelLabel,
-			ImportedDir:  th.ImportedDir,
-			SessionID:    th.SessionID,
-			AnalyticsDay: th.analyticsDay,
-			TUIStartedAt: tuiStartedAt,
-			Goal:         (*config.SavedGoal)(th.goal),
-			Queue:        saveQueue(th.Queue),
-			Unread:       th.Unread,
-			TaskDone:     th.TaskDone,
-			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
-			Pinned:       th.Pinned,
-			ReviewNotes:  slices.Clone(th.ReviewNotes),
+			ID:               th.ID,
+			RepoID:           th.RepoID,
+			Title:            th.Title,
+			CustomTitle:      th.CustomTitle,
+			Branch:           th.Branch,
+			BaseBranch:       th.BaseBranch,
+			WorktreePath:     th.WorktreePath,
+			Workspace:        string(th.workspaceMode()),
+			Provider:         string(th.Provider),
+			ModelID:          th.ModelID,
+			Effort:           th.Effort,
+			ServiceTier:      th.ServiceTier,
+			ModelLabel:       th.ModelLabel,
+			ImportedDir:      th.ImportedDir,
+			SessionID:        th.SessionID,
+			ContextCarryover: th.ContextCarryover,
+			AnalyticsDay:     th.analyticsDay,
+			TUIStartedAt:     tuiStartedAt,
+			Goal:             (*config.SavedGoal)(th.goal),
+			Queue:            saveQueue(th.Queue),
+			Unread:           th.Unread,
+			TaskDone:         th.TaskDone,
+			ModeKey:          string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
+			Pinned:           th.Pinned,
+			ReviewNotes:      slices.Clone(th.ReviewNotes),
 
 			HandoffSource:     th.HandoffSource,
 			HandoffGoal:       th.HandoffGoal,
@@ -1459,6 +1473,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		Sidebar:                     sidebar,
 		WorkspaceName:               a.WorkspaceName,
 		ExternalEditor:              a.ExternalEditor,
+		VSCodeNativeTab:             a.VSCodeNativeTab,
 		ThemeMode:                   a.ThemeMode,
 		CompactDensity:              a.CompactDensity,
 		DiffLayout:                  a.DiffLayout,
@@ -1561,6 +1576,8 @@ func (a *App) DisableLiveTerminal() {
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
+	a.fetchBotCommands = nil
+	a.fetchClaudeCommands = nil
 	if a.probeConnectorCLIsFunc == nil {
 		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
 		a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {
@@ -1832,6 +1849,7 @@ func (a *App) hasBlockingOverlayOpen() bool {
 		a.ConfirmDelete.Open ||
 		a.CommitModal.Open ||
 		a.NewWorktree.Open ||
+		a.MoveSession.Open ||
 		a.FolderImport.Open ||
 		a.Update.ModalOpen ||
 		a.AgentLogModalProvider != "" ||
@@ -3314,6 +3332,18 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			t.Title = promptTitle(titleSrc)
 		}
 	}
+
+	if t.ContextCarryover {
+		t.ContextCarryover = false
+		if msg.handoff == nil && t.SessionID == "" && len(t.Messages) > 0 {
+			if command, _ := agent.SplitSlashCommand(text); command == "" {
+				msg.handoff = a.moveContextHandoff(t)
+			}
+		}
+	}
+	// Once a new turn begins, prior-directory session IDs no longer reflect the latest transcript.
+	t.movedSessions = nil
+	t.movedSessionMsgCount = 0
 
 	user := a.outgoingMessage(msg.ID, displayText, atts)
 	if h := msg.handoff; h != nil {

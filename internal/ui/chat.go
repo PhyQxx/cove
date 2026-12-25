@@ -858,20 +858,39 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 		Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 				if t.isQuickChat() {
-					ui.Row().Key("quick-pill-"+t.ID).
-						Style(
-							style.Padding(3, 8),
-							style.Gap(5),
-							style.Radius(components.RadiusPill),
-							style.Background(pal.SurfaceMuted),
-							style.Align(style.Center),
-							style.Shrink(1),
-							style.MinWidth(0),
-						).
-						Children(func() {
-							ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-							ui.Text(a.t("chat.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+					movable := a.canMoveThread(t)
+					pillAttrs := []style.Attr{
+						style.Padding(3, 8),
+						style.Gap(5),
+						style.Radius(components.RadiusPill),
+						style.Background(pal.SurfaceMuted),
+						style.Align(style.Center),
+						style.Shrink(1),
+						style.MinWidth(0),
+						components.HoverTransition,
+					}
+					if movable {
+						pillAttrs = append(pillAttrs,
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(pal.SurfaceHover)),
+							components.PressScale(0.97),
+						)
+					}
+					quickBtn := ui.ButtonBase().Key("quick-pill-" + t.ID).
+						Label(a.t("chat.quickChatPill") + " · " + a.t("menu.moveSession")).
+						Tooltip(a.t("menu.moveSession")).
+						Disabled(!movable).
+						Style(pillAttrs...).
+						OnClick(func() {
+							a.openMoveSessionModal(t)
 						})
+					quickBtn.Children(func() {
+						ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+						ui.Text(a.t("chat.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+						if movable {
+							ui.Icon(icons.chevronD).Style(style.FontSize(10), style.TextColor(pal.TextMuted))
+						}
+					})
 				} else {
 					repo := a.repoByID(t.RepoID)
 					isPlainFolder := repo != nil && !repo.supportsWorktrees()
@@ -4338,6 +4357,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
 	composerSig := tab.ensureComposerSig()
+	a.ensureClaudeCommandsLoaded(t)
 	a.watchPredictions(tab, t)
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v
@@ -4400,6 +4420,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 				})
 
 				mentions := newMentionMenu(composerSig)
+				tab.composerMentions = mentions
 				ui.Dynamic(func() {
 					_ = a.sig.locale.Get()
 					a.renderGoalFallback(pal, pane, tab, t)
@@ -4479,6 +4500,15 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						OnTextKey(func(k ui.TextKey) bool {
 							if mentions.handle(k) || a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
+							}
+							// Caret navigation keys do not mutate draft text, so schedule a
+							// slash-menu refresh after the native editor updates its selection.
+							if isSlashCaretNavKey(k.Key) && strings.Contains(composerSig.Peek(), "/") {
+								c.Post(func() {
+									if area.Valid() {
+										tab.bumpSlashRev()
+									}
+								})
 							}
 							if k.Key == ui.KeyTab && k.Mods == 0 && composerSig.Peek() == "" {
 								if prediction := a.composerPrediction(tab, t); prediction != "" {
