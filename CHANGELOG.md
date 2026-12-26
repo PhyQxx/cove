@@ -4,6 +4,16 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.58.1 (2026-12-26)
+
+Changes since `v0.58.0`.
+
+- fix(bots): include quoted Feishu messages in bot requests (#422)
+- fix(agent): finish Claude turns after mid-turn steers (#421)
+- fix(diff): repaint immediately on Select All and eliminate exponential Markdown lookup (#420)
+- fix(sidebar): hide empty projects and sections in status filters (#416)
+- fix(quota): run host quota probes concurrently and honor Claude settings env (#415)
+
 ## v0.58.0 (2026-12-25)
 
 Changes since `v0.57.0`.
