@@ -3384,6 +3384,9 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			CreatedAt:    time.Now(),
 			ThinkingLive: true,
 		}
+		if msg.quotaResume {
+			a.appendAgentStatus(reply, a.t("quota.autoResumed"))
+		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})

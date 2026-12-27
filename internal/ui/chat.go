@@ -976,7 +976,20 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					case StatusRunning:
 						a.renderRunningStatusPill(pal, t, compact)
 					default:
-						components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
+						// A usage limit is settled together with the status. Only an
+						// armed resume changes the pill without a new status.
+						ui.Dynamic(func() {
+							trackRev(&t.turnRev)
+							if t.quotaBlocked() {
+								icon, label := icons.alertCircle, a.t("goal.usageLimited")
+								if t.resumeOnQuota {
+									icon, label = icons.refresh, a.t("quota.waiting")
+								}
+								components.StatusPill(pal.WarningBg, pal.Warning, icon, false, label)
+								return
+							}
+							components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
+						})
 					}
 				})
 				if !compact {
@@ -4383,6 +4396,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					ui.Dynamic(func() {
 						trackRev(&t.goalRev)
 						a.renderGoal(pal, pane, tab, t)
+					})
+					ui.Dynamic(func() {
+						a.renderQuotaWait(pal, pane, tab, t)
 					})
 					if len(t.tasks) > 0 {
 						a.renderAgentTasks(pal, pane, tab, t)

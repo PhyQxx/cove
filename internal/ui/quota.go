@@ -3,12 +3,19 @@ package coveui
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"cove/internal/agent"
 )
 
-const quotaPollInterval = 15 * time.Minute
+const (
+	quotaPollInterval = 15 * time.Minute
+	// A thread waiting on an agent's usage is probed again shortly after the
+	// earliest exhausted window resets, but never more often than the floor.
+	quotaResetGrace       = 30 * time.Second
+	quotaResumeProbeFloor = time.Minute
+)
 
 type quotaEntry struct {
 	cliPath   string
@@ -66,8 +73,8 @@ func (a *App) clearAgentQuota(provider Provider) {
 		entry.cancel()
 	}
 	delete(a.quota.entries, provider)
-	if provider == ProviderCodex {
-		for _, th := range a.Threads {
+	for _, th := range a.Threads {
+		if th.Provider == provider {
 			th.resumeOnQuota = false
 		}
 	}
@@ -102,7 +109,11 @@ func (a *App) refreshAgentQuotas(force bool) {
 
 		due := a.quota.retryAt[p]
 		if !force && entry != nil {
-			if regular := entry.checkedAt.Add(quotaPollInterval); regular.After(due) {
+			regular := entry.checkedAt.Add(quotaPollInterval)
+			if next := a.quotaResumeProbeAt(p, entry); !next.IsZero() && next.Before(regular) {
+				regular = next
+			}
+			if regular.After(due) {
 				due = regular
 			}
 		}
@@ -148,8 +159,8 @@ func (a *App) probeAgentQuota(status agent.CLIStatus, previous *quotaEntry, read
 			entry.reading = reading
 			entry.err = err
 			entry.checkedAt = time.Now()
-			if p == ProviderCodex && err == nil {
-				a.resumeLimitedGoals(reading)
+			if err == nil {
+				a.resumeQuotaLimited(p, reading)
 			}
 			var limited *agent.QuotaRateLimit
 			if errors.As(err, &limited) {
@@ -183,6 +194,69 @@ func (a *App) scheduleQuotaPoll(next time.Time) {
 			}
 		})
 	})
+}
+
+// quotaWaiting reports whether a thread asked to resume once the agent's usage recovers.
+func (a *App) quotaWaiting(p Provider) bool {
+	return slices.ContainsFunc(a.Threads, func(t *Thread) bool { return t.resumeOnQuota && t.Provider == p })
+}
+
+// quotaResumeProbeAt reports when to probe an agent again so a waiting thread
+// resumes shortly after its earliest exhausted window resets. Reading that
+// still reports an exhausted window past its reset time is rechecked at the
+// floor, since providers publish refreshed usage with a delay.
+func (a *App) quotaResumeProbeAt(p Provider, entry *quotaEntry) time.Time {
+	if !a.quotaWaiting(p) {
+		return time.Time{}
+	}
+	reset := exhaustedReset(entry.reading)
+	if reset.IsZero() {
+		return time.Time{}
+	}
+	next := reset.Add(quotaResetGrace)
+	if floor := entry.checkedAt.Add(quotaResumeProbeFloor); next.Before(floor) {
+		next = floor
+	}
+	return next
+}
+
+// exhaustedReset returns when the earliest exhausted usage window resets.
+func exhaustedReset(reading agent.Quota) time.Time {
+	var reset time.Time
+	for _, window := range reading.Windows {
+		if window.UsedPercent < 100 || window.ResetsAt.IsZero() {
+			continue
+		}
+		if reset.IsZero() || window.ResetsAt.Before(reset) {
+			reset = window.ResetsAt
+		}
+	}
+	return reset
+}
+
+// quotaResetLabel names when the agent's earliest exhausted usage window resets.
+func (a *App) quotaResetLabel(p Provider) string {
+	entry := a.quota.entries[p]
+	if entry == nil {
+		return ""
+	}
+	at := exhaustedReset(entry.reading)
+	if at.IsZero() {
+		return ""
+	}
+	return a.tf("quota.reset", map[string]any{"time": quotaLocalTime(at)})
+}
+
+// refreshQuotaReading probes an agent again right away while keeping the last
+// reading on screen, so a waiting thread can show when its usage resets.
+func (a *App) refreshQuotaReading(p Provider) {
+	if a.quota.closed {
+		return
+	}
+	if entry := a.quota.entries[p]; entry != nil {
+		entry.checkedAt = time.Time{}
+	}
+	a.refreshAgentQuotas(false)
 }
 
 func (a *App) closeQuotaPolling() {

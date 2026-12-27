@@ -1050,6 +1050,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	a.trackTurnStart(th)
 	th.lastActivity = now
 	th.resumeOnQuota = false
+	th.quotaLimited = false
 	th.pendingGoal = th.goalControlKey(prompt)
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
@@ -1765,6 +1766,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
 		}
+		th.quotaLimited = msg.outcome == agent.TurnFailed && agent.QuotaLimited(msg.lastError)
 		th.trackTurnEnd(msg.outcome)
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil
@@ -2529,7 +2531,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		th.SessionID = sessionID
 		th.liveTimers = nil
 		th.sessionTimers = nil
-		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
+		th.goal, th.goalUnsupported, th.resumeOnQuota, th.quotaLimited = nil, false, false, false
 		th.goalFallback = ""
 		th.SessionMode = ""
 		// A replacement session must report its own capabilities. The explicit

@@ -459,6 +459,7 @@ type QueuedMessage struct {
 	Attachments    []Attachment
 	PermissionMode agent.PermissionMode
 	asyncAnswer    *QuestionCardState
+	quotaResume    bool // Cove started this turn after the agent's usage recovered.
 }
 
 // WorkspaceMode identifies where a Thread runs on disk.
@@ -517,6 +518,7 @@ type Thread struct {
 	pendingGoal            string
 	goalRev                *ui.Signal[int]
 	resumeOnQuota          bool
+	quotaLimited           bool // The last turn failed on a usage limit that clears on its own.
 	goalUnsupported        bool
 	goalFallback           string
 	ContextUsed            int
