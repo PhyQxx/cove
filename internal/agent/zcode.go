@@ -1057,6 +1057,10 @@ func startZCodeAppServerWithArgs(
 				}
 			}
 		}, func(err error) {
+			if isLineSkip(err) {
+				emit(Event{Kind: EventLog, Text: err.Error()})
+				return
+			}
 			select {
 			case stdoutFault <- err:
 			default:

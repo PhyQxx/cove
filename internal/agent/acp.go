@@ -1045,6 +1045,10 @@ func startACP(
 					}
 				}
 			}, func(err error) {
+				if isLineSkip(err) {
+					emit(Event{Kind: EventLog, Text: err.Error()})
+					return
+				}
 				// A dropped RPC response cannot be matched to its waiting call.
 				select {
 				case stdoutFault <- err:

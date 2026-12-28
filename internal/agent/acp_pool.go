@@ -869,6 +869,10 @@ func startACPWithPool(
 		}, func(line string) {
 			emit(Event{Kind: EventLog, Text: line})
 		}, func(err error) {
+			if isLineSkip(err) {
+				emit(Event{Kind: EventLog, Text: err.Error()})
+				return
+			}
 			select {
 			case faultCh <- err:
 			default:
