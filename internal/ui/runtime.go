@@ -115,6 +115,11 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	current.scanSeq++
 	seq := current.scanSeq
 	paths := make(map[string]string)
+	for _, wt := range current.Worktrees {
+		if path := expandHome(wt.Path); path != "" {
+			paths[path] = path
+		}
+	}
 	for _, th := range a.Threads {
 		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
 			path := expandHome(th.WorktreePath)
@@ -141,6 +146,13 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			}
 		}
 		if hasWorktrees {
+			// Normalize Git's forward-slash porcelain paths to OS-native separators
+			// (e.g. C:/... -> C:\... on Windows) before matching and reconciling.
+			for i := range wts {
+				if cleaned := cleanWorktreePath(wts[i].Path); cleaned != "" {
+					wts[i].Path = cleaned
+				}
+			}
 			// Git may report a long Windows path for a checkout saved with an 8.3 name.
 			registered := make(map[string]os.FileInfo, len(wts))
 			for _, wt := range wts {
@@ -182,30 +194,18 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			r.CurrentBranch, r.DetachedHead = info.CurrentBranch, info.DetachedHead
 			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
 			r.NonGit, r.SubRepos = !info.IsGit, subRels
-			if hasWorktrees && a.reconcileWorktrees(repo.ID, paths, wts) {
-				changed = true
-			}
-			for _, wt := range wts {
-				if a.hasWorktreePath(wt.Path) {
-					continue
+			if hasWorktrees {
+				if a.reconcileWorktrees(repo.ID, paths, wts) {
+					changed = true
 				}
-				models := a.enabledModels()
-				defModel := models[0]
-				th := &Thread{
-					ID:           a.nextID("th"),
-					RepoID:       repo.ID,
-					Title:        wt.Branch,
-					Branch:       wt.Branch,
-					BaseBranch:   r.BaseBranch,
-					WorktreePath: wt.Path,
-					Provider:     defModel.Provider,
-					ModelLabel:   defModel.Label,
-					Mode:         a.defaultModeFor(defModel.Provider),
-					Status:       StatusReady,
-					IsDemo:       false,
+				// Track discovered worktrees on Repo.Worktrees rather than
+				// synthesizing empty placeholder Threads that appear as fake
+				// "Claude Code" sessions in the sidebar.
+				if a.syncRepoWorktrees(repo.ID, paths, wts) {
+					changed = true
 				}
-				a.Threads = append(a.Threads, th)
-				a.refreshThreadDiffsAsync(th, nil, false)
+			} else if len(r.Worktrees) > 0 {
+				r.Worktrees = nil
 				changed = true
 			}
 			if changed {
@@ -231,9 +231,15 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 }
 
 func (a *App) hasWorktreePath(p string) bool {
-	target := filepath.Clean(expandHome(p))
+	for _, r := range a.Repos {
+		for _, wt := range r.Worktrees {
+			if sameWorktreePath(wt.Path, p) {
+				return true
+			}
+		}
+	}
 	for _, th := range a.Threads {
-		if filepath.Clean(expandHome(th.WorktreePath)) == target {
+		if sameWorktreePath(th.WorktreePath, p) {
 			return true
 		}
 	}
@@ -394,7 +400,7 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 				models = agent.DefaultModels(provider)
 			}
 			catalog.models = models
-			if p == ProviderZCode {
+			if p == ProviderZCode || p == ProviderPi {
 				// The composer can render before the provider labels arrive.
 				a.markChat()
 			}
@@ -933,6 +939,7 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.recordRepoWorktree(repo.ID, RepoWorktree{Path: finalWt, Branch: finalBranch, BaseBranch: th.BaseBranch})
 			a.track("worktree_created")
 			th.Title = th.shortBranch()
 			a.savePreferences()
@@ -1003,6 +1010,7 @@ func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Me
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.recordRepoWorktree(repo.ID, RepoWorktree{Path: finalWt, Branch: finalBranch, BaseBranch: th.BaseBranch})
 			a.track("worktree_created")
 			a.savePreferences()
 			a.launchAgentTurnWithImages(th, msg, prompt, images)
@@ -1318,13 +1326,34 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
 			case agent.EventApproval:
 				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
-			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError:
+			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError, agent.EventTurnCompleted:
 				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
 		a.syncAgentEvent(th, msg, ev.Kind)
 	}()
 	wasMonitoring := th.monitoringTasks()
+	// When a live provider stays attached after EventTurnCompleted to monitor
+	// background tasks or timers, a task completion or timer wakeup can trigger
+	// an autonomous follow-up turn without a user prompt. Start a fresh assistant
+	// message so the already-completed reply stays frozen and intact.
+	if th != nil && msg != nil && msg == th.runningMessage &&
+		!msg.ThinkingLive && msg.activityComplete && th.RunHandle != nil &&
+		startsAutonomousTurn(msg, ev) {
+		next := &Message{ID: a.nextID("msg-a"), CreatedAt: time.Now(), ThinkingLive: true}
+		th.Messages = append(th.Messages, next)
+		th.runningMessage = next
+		msg = next
+		now := time.Now()
+		th.StartedAt = now
+		th.Elapsed = "0m 00s"
+		th.lastActivity = now
+		if a.canSyncSignals() {
+			bumpSig(th.turnRev)
+			bumpSig(th.outputRev)
+		}
+		a.publishRemoteEvent("message.created", map[string]string{"thread_id": th.ID})
+	}
 	if !th.StartedAt.IsZero() {
 		th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
 	}
@@ -1756,7 +1785,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		th.updateTasks(msg, ev.Tasks)
 		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 	case agent.EventTurnCompleted:
-		msg.completeActivity()
+		// Turn completion is decoupled from process/background-task lifetime:
+		// finish the assistant reply immediately so streaming reveal settles,
+		// elapsed duration freezes, and message actions appear while background
+		// tasks continue tracking until EventDone.
+		msg.completeTurn(th.StartedAt)
 		a.invalidateLocalImageChecks()
 
 	case agent.EventDone:
@@ -1772,26 +1805,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.handoff = nil
 		}
 		msg.finishStream()
-		if len(msg.PlanSteps) > 0 {
-			allDone := true
-			for _, st := range msg.PlanSteps {
-				if st.Status != "done" && st.Status != "skipped" {
-					allDone = false
-					break
-				}
-			}
-			if allDone {
-				msg.PlanOpen = false
-			}
-		}
-		if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
-			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
-			if sec >= 60 {
-				msg.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
-			} else {
-				msg.WorkDuration = fmt.Sprintf("%ds", sec)
-			}
-		}
+		msg.collapseCompletedPlan()
+		msg.settleDuration(th.StartedAt)
 		th.finishGoalTurn()
 		th.RunHandle = nil
 		th.runningMessage = nil
@@ -1931,12 +1946,89 @@ func (m *Message) clearAgentRequests() {
 	}
 }
 
-func (m *Message) finishOutput() {
+func (m *Message) hasToolID(id string) bool {
+	if m == nil || m.Tools == nil || id == "" {
+		return false
+	}
+	for _, it := range m.Tools.Items {
+		if it.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func startsAutonomousTurn(msg *Message, ev agent.Event) bool {
+	switch ev.Kind {
+	case agent.EventText:
+		return ev.Text != ""
+	case agent.EventThinking:
+		return strings.TrimSpace(ev.Text) != ""
+	case agent.EventToolStart, agent.EventToolEnd:
+		// Existing tool IDs belong to the completed turn (e.g., a background task exiting).
+		return ev.ToolID == "" || !msg.hasToolID(ev.ToolID)
+	case agent.EventApproval:
+		return true
+	case agent.EventQuestions:
+		return len(ev.Questions) > 0
+	case agent.EventPlan:
+		return len(ev.PlanSteps) > 0
+	default:
+		return false
+	}
+}
+
+func (m *Message) settleDuration(startedAt time.Time) {
+	if !startedAt.IsZero() && m.WorkDuration == "" {
+		sec := max(1, int(time.Since(startedAt).Seconds()))
+		if sec >= 60 {
+			m.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
+		} else {
+			m.WorkDuration = fmt.Sprintf("%ds", sec)
+		}
+	}
+}
+
+func (m *Message) collapseCompletedPlan() {
+	if len(m.PlanSteps) == 0 {
+		return
+	}
+	for _, st := range m.PlanSteps {
+		if st.Status != "done" && st.Status != "skipped" {
+			return
+		}
+	}
+	m.PlanOpen = false
+}
+
+// completeTurn marks the reply complete once the provider emits EventTurnCompleted.
+// Still-running tool rows are intentionally left untouched here because some
+// providers (Codex, OpenCode) emit EventBackgroundTasks right after
+// EventTurnCompleted, and Thread.updateTasks clears them without marking them stopped.
+func (m *Message) completeTurn(startedAt time.Time) {
+	wasLive := m.ThinkingLive
 	m.textBlocks = nil
 	m.ThinkingLive = false
 	m.completeActivity()
-	m.WorkOpen = false
-	m.WorkLiveCollapsed = false
+	if wasLive {
+		m.WorkOpen = false
+		m.WorkLiveCollapsed = false
+	}
+	m.collapseCompletedPlan()
+	m.settleDuration(startedAt)
+}
+
+func (m *Message) finishOutput() {
+	wasLive := m.ThinkingLive
+	m.textBlocks = nil
+	m.ThinkingLive = false
+	m.completeActivity()
+	// Preserve WorkOpen if the user manually expanded the work log between
+	// EventTurnCompleted and EventDone.
+	if wasLive {
+		m.WorkOpen = false
+		m.WorkLiveCollapsed = false
+	}
 	if m.Tools == nil {
 		return
 	}
