@@ -233,11 +233,14 @@ type ToolCallItem struct {
 	Approval string // "", "approved", "denied"
 	Running  bool
 	Failed   bool
-	Detail   string
-	Images   []string
-	ExitCode *int
-	Open     bool
-	command  string
+	// StartedAt anchors the live elapsed shown on running sub-agent rows.
+	// Runtime-only: zero for legacy in-memory items and persisted bot calls.
+	StartedAt time.Time
+	Detail    string
+	Images    []string
+	ExitCode  *int
+	Open      bool
+	command   string
 
 	fullOutput string
 	textOffset int    // Byte offset in the turn's text where the activity first appeared.

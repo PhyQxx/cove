@@ -1,0 +1,302 @@
+package coveui
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/bots"
+	"cove/internal/components"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestFormatFreshness(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "1s"},
+		{-time.Second, "1s"},
+		{5 * time.Second, "5s"},
+		{59 * time.Second, "59s"},
+		{60 * time.Second, "1m 00s"},
+		{192 * time.Second, "3m 12s"},
+	}
+	for _, tc := range cases {
+		if got := formatFreshness(tc.d); got != tc.want {
+			t.Fatalf("formatFreshness(%v) = %q, want %q", tc.d, got, tc.want)
+		}
+	}
+}
+
+func TestFirstDetailLine(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", ""},
+		{"\n\n lone \n", "lone"},
+		{"first\nsecond\nthird", "first"},
+		{"  indented  \nnext", "indented"},
+	}
+	for _, tc := range cases {
+		if got := firstDetailLine(tc.in); got != tc.want {
+			t.Fatalf("firstDetailLine(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBotRunActivityLabel(t *testing.T) {
+	if got := botRunActivityLabel(agent.Event{Kind: agent.EventText, Text: "hello"}); got != "" {
+		t.Fatalf("text events should not update activity, got %q", got)
+	}
+	got := botRunActivityLabel(agent.Event{Kind: agent.EventToolStart, ToolKind: "command", ToolAction: agent.ToolActionCommand, ToolCommand: "go test ./internal/...", ToolLabel: "Bash"})
+	if got != "go test ./internal/..." {
+		t.Fatalf("command activity = %q, want the command", got)
+	}
+	got = botRunActivityLabel(agent.Event{Kind: agent.EventToolStart, ToolKind: "file", ToolAction: agent.ToolActionRead, ToolTarget: "config/routes.json"})
+	if got != "config/routes.json" {
+		t.Fatalf("target activity = %q", got)
+	}
+	got = botRunActivityLabel(agent.Event{Kind: agent.EventToolUpdate, ToolKind: "subagent", ToolLabel: "Worker"})
+	if got != "Worker" {
+		t.Fatalf("label fallback activity = %q", got)
+	}
+}
+
+func TestBotRunActivityLifecycle(t *testing.T) {
+	var runs botActiveRuns
+	id := runs.set("chat:b1:c1", func() {})
+	if _, ok := runs.snapshotActivity("chat:b1:c1"); !ok {
+		t.Fatal("expected seeded activity snapshot for live run")
+	}
+	runs.setActivity("chat:b1:c1", "go test ./...")
+	act, ok := runs.snapshotActivity("chat:b1:c1")
+	if !ok || act.label != "go test ./..." {
+		t.Fatalf("activity = %+v, ok=%v", act, ok)
+	}
+	if act.startedAt.IsZero() || act.at.IsZero() {
+		t.Fatal("activity timestamps must be anchored at run start")
+	}
+	runs.setActivity("chat:b1:c1", "")
+	if act, _ := runs.snapshotActivity("chat:b1:c1"); act.label != "go test ./..." {
+		t.Fatal("empty label must not clear the snapshot")
+	}
+	if !runs.clear("chat:b1:c1", id, context.Background()) {
+		t.Fatal("clear failed")
+	}
+	if _, ok := runs.snapshotActivity("chat:b1:c1"); ok {
+		t.Fatal("activity snapshot must be reaped with the run")
+	}
+	if runs.isRunning("chat:b1:c1") {
+		t.Fatal("run should no longer be active")
+	}
+}
+
+func TestBotWorkStatusHeaderShowsElapsedAndActivity(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	m := bots.BotMessage{
+		ID:        "m1",
+		Kind:      "assistant",
+		Streaming: true,
+		CreatedAt: time.Now().Add(-75 * time.Second),
+		ToolCalls: []bots.BotToolCall{{ID: "c1", Kind: "command", Action: agent.ToolActionCommand, Command: "go test ./internal/...", Label: "Bash"}},
+		Worklog:   []bots.BotWorklogItem{{Kind: bots.WorklogKindTool, ToolID: "c1", ToolIndex: 0}},
+	}
+	tt := ui.NewTester(func() {
+		a.renderBotWorkStatusHeader(components.NewPalette(false), m, "")
+	}, 520, 60)
+
+	wantPrefix := templatePrefix(a, "chat.workingElapsed", "{elapsed}")
+	found := false
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, wantPrefix) && strings.Contains(txt, "go test ./internal/...") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected live header %q with running command, texts=%q", wantPrefix, tt.Texts())
+	}
+
+	done := m
+	done.Streaming = false
+	done.DurationMS = 4200
+	tt2 := ui.NewTester(func() {
+		a.renderBotWorkStatusHeader(components.NewPalette(false), done, "")
+	}, 520, 60)
+	wantWorked := a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(4200)})
+	if !tt2.HasText(wantWorked) {
+		t.Fatalf("expected finished header %q, texts=%q", wantWorked, tt2.Texts())
+	}
+}
+
+func TestWorklogHeaderShowsPlanProgressAndFreshness(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	th := &Thread{
+		ID:        "t1",
+		Status:    StatusRunning,
+		StartedAt: time.Now().Add(-10 * time.Second),
+	}
+	m := &Message{
+		ID:           "m1",
+		ThinkingLive: true,
+		PlanSteps: []PlanStep{
+			{Title: "Push changes", Status: "done"},
+			{Title: "Run checks", Status: "in_progress"},
+			{Title: "Report back", Status: "pending"},
+		},
+		Tools: &ToolCallGroup{Items: []*ToolCallItem{{
+			ID: "c1", Kind: "command", Action: agent.ToolActionCommand,
+			command: "go test ./...", Label: "Bash", Running: true,
+		}}},
+	}
+	tt := ui.NewTester(func() {
+		a.renderWorkStatus(components.NewPalette(false), nil, th, m, nil, nil, nil)
+	}, 620, 80)
+
+	workingPrefix := templatePrefix(a, "chat.workingElapsed", "{elapsed}")
+	deadline := time.Now().Add(5 * time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		for _, txt := range tt.Texts() {
+			if strings.HasPrefix(txt, workingPrefix) && strings.Contains(txt, a.tf("chat.planProgress", map[string]any{"done": 1, "total": 3})) {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected live header %q with plan progress, texts=%q", workingPrefix, tt.Texts())
+	}
+	if !frameHasTemplate(tt, a, "chat.lastActivityAgo", "{duration}") {
+		t.Fatalf("expected freshness indicator, texts=%q", tt.Texts())
+	}
+}
+
+// templatePrefix renders a locale template with its placeholder removed so
+// assertions can prefix-match rendered values without pinning exact numbers.
+func templatePrefix(a *App, key, placeholder string) string {
+	return strings.TrimSpace(strings.ReplaceAll(a.t(key), placeholder, ""))
+}
+
+// frameHasTemplate matches a rendered locale template with an unknown value by
+// checking the text around its placeholder (placeholder values shift per tick).
+func frameHasTemplate(tt *ui.Tester, a *App, key, placeholder string) bool {
+	before, after, found := strings.Cut(a.t(key), placeholder)
+	if !found {
+		return false
+	}
+	before, after = strings.TrimSpace(before), strings.TrimSpace(after)
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, before) && strings.Contains(txt, after) {
+			return true
+		}
+	}
+	return false
+}
+
+func frameHasPrefix(tt *ui.Tester, prefix string) bool {
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestToolRailSubagentRowShowsWorkerAndElapsed(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	m := &Message{ID: "m1", ThinkingLive: true}
+	item := &ToolCallItem{
+		ID:         "sa1",
+		Kind:       "subagent",
+		Label:      "Sub agent",
+		Running:    true,
+		StartedAt:  time.Now().Add(-192 * time.Second),
+		workerText: "正在编辑 dept_b06.sql",
+	}
+	tt := ui.NewTester(func() {
+		a.renderToolRailItem(components.NewPalette(false), nil, nil, m, item, false)
+	}, 520, 120)
+
+	frameUntil(t, tt, "sub-agent worker line visible", func() bool {
+		return tt.HasText("正在编辑 dept_b06.sql")
+	})
+	if !frameHasPrefix(tt, "3m 12s") {
+		t.Fatalf("expected live sub-agent elapsed 3m 12s, texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarBotRowShowsRunningStatus(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "OpsBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := bot.Chats[0].ID
+
+	stepFinish := make(chan struct{})
+	var turnStarted atomic.Bool
+	a.Runner = &stubBotRunner{
+		onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			if !turnStarted.CompareAndSwap(false, true) {
+				go func() {
+					defer close(done)
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			}
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolKind: "command", ToolAction: agent.ToolActionCommand, ToolCommand: "go test ./internal/bots", ToolLabel: "Bash"})
+				<-stepFinish
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "c1"})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		},
+	}
+
+	a.openBotChat(bot.ID, chatID)
+	a.startBotChatTurn(bot, chatID, "Run the checks")
+
+	runningPrefix := templatePrefix(a, "bots.runningElapsed", "{elapsed}")
+	frameUntil(t, tt, "sidebar running status visible", func() bool {
+		for _, txt := range tt.Texts() {
+			if strings.HasPrefix(txt, runningPrefix) && strings.Contains(txt, "go test ./internal/bots") {
+				return true
+			}
+		}
+		return false
+	})
+
+	freshPrefix := templatePrefix(a, "chat.lastActivityAgo", "{duration}")
+	if !frameHasTemplate(tt, a, "chat.lastActivityAgo", "{duration}") {
+		t.Fatalf("expected bot chat freshness indicator %q, texts=%q", freshPrefix, tt.Texts())
+	}
+
+	close(stepFinish)
+	frameUntil(t, tt, "sidebar status back to idle connectors", func() bool {
+		return tt.HasText(a.tf("bots.connectorsOnline", map[string]any{"count": 0}))
+	})
+}

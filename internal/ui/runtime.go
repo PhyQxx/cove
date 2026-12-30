@@ -1328,6 +1328,13 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	if !th.StartedAt.IsZero() {
 		th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
 	}
+	// Stream events refresh the freshness anchor so "last activity" reflects
+	// live progress, not just turn/approval boundaries.
+	switch ev.Kind {
+	case agent.EventText, agent.EventThinking, agent.EventToolStart,
+		agent.EventToolUpdate, agent.EventToolEnd, agent.EventPlan, agent.EventStatus:
+		th.touchActivity()
+	}
 
 	if msg.retry != nil {
 		switch ev.Kind {
@@ -1443,13 +1450,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
 			}
 			target = &ToolCallItem{
-				ID:       ev.ToolID,
-				ParentID: ev.ToolParentID,
-				Kind:     ev.ToolKind,
-				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
-				Meta:     "running",
-				Running:  true,
-				blockID:  ev.BlockID,
+				ID:        ev.ToolID,
+				ParentID:  ev.ToolParentID,
+				Kind:      ev.ToolKind,
+				Label:     i18n.T(a.currentLocaleTag(), "chat.toolCall"),
+				Meta:      "running",
+				Running:   true,
+				StartedAt: time.Now(),
+				blockID:   ev.BlockID,
 			}
 			if target.ID == "" {
 				target.ID = a.nextID("tc")

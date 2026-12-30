@@ -1264,15 +1264,25 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				})
 				sub := a.t("bots.paused")
 				if !b.Paused {
-					activeConns := 0
-					for _, c := range b.Connectors {
-						if mgr.Connectors().ConnectedConfig(b, c) {
-							activeConns++
+					if needs > 0 {
+						sub = a.t("bots.needsApproval")
+					} else {
+						activeConns := 0
+						for _, c := range b.Connectors {
+							if mgr.Connectors().ConnectedConfig(b, c) {
+								activeConns++
+							}
 						}
+						sub = a.tf("bots.connectorsOnline", map[string]any{"count": activeConns})
 					}
-					sub = a.tf("bots.connectorsOnline", map[string]any{"count": activeConns})
 				}
-				ui.Text(sub).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				// A live run replaces the idle sub-label with a ticking "Running ·
+				// elapsed · activity" status so the fleet is glanceable at a glance.
+				if act, running := a.botRunActivityForBot(b); running && !b.Paused {
+					a.renderBotRunningSub(pal, act)
+				} else {
+					ui.Text(sub).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				}
 			})
 			if needs > 0 {
 				components.Badge(pal.WarningBg, pal.Warning, strconv.Itoa(needs))
@@ -1941,7 +1951,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 		}
 		return ids
 	}, func(msgID string) {
-		a.renderBotMessageRow(pal, msgID, func() (*bots.Bot, bots.BotMessage, string, bool) {
+		a.renderBotMessageRow(pal, msgID, a.botRunKey(botViewChat, botID+":"+chatID), func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, chat := lookupBotChat()
 			if curBot == nil || chat == nil {
 				return nil, bots.BotMessage{}, "", false
@@ -2233,7 +2243,7 @@ func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
 // keep their outer column and collapsible worklog toggle ButtonBase mounted
 // across streaming deltas so hover highlight and HoverTransition stay stable
 // instead of flickering on every thinking/tool/text update.
-func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
+func (a *App) renderBotMessageRow(pal components.Palette, msgID string, runKey string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
 	kindMemo := ui.NewMemo(func() string {
 		a.sig.botsRev.Get()
 		_, m, _, ok := lookup()
@@ -2294,9 +2304,11 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				a.renderBotTriggerHeader(pal, "bot", m, ts.triggerKind, ts.triggerLabel)
 			})
 
-			a.renderBotWorkStatusReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, bool) {
-				_, m, _, ok := lookup()
-				return m, ok
+			a.renderBotWorkStatusReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, string, bool) {
+				_, m, workdir, ok := lookup()
+				return m, workdir, ok
+			}, func() (botRunActivity, bool) {
+				return a.botRunActivitySnapshot(runKey)
 			})
 
 			a.renderBotTimelineGroupsReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, string, string, string, bool) {
@@ -3193,7 +3205,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			})
 			return
 		}
-		a.renderBotMessageRow(pal, rowID, func() (*bots.Bot, bots.BotMessage, string, bool) {
+		a.renderBotMessageRow(pal, rowID, a.botRunKey(botViewWorker, workerID), func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, curWk := lookupWorker()
 			if curBot == nil || curWk == nil {
 				return nil, bots.BotMessage{}, "", false
@@ -4227,4 +4239,67 @@ func (a *App) copyText(text string) {
 	if a.uiCtx != nil {
 		a.uiCtx.Clipboard().SetText(text)
 	}
+}
+
+// botRunActivityForBot finds the most relevant live run for a sidebar bot row:
+// transcript chats first, then isolated worktree workers. running is true even
+// when only a resident (mobile-initiated) run is active, in which case the
+// snapshot carries no elapsed anchor and callers fall back to a plain status.
+func (a *App) botRunActivityForBot(b *bots.Bot) (botRunActivity, bool) {
+	st := a.bots
+	if st == nil || b == nil {
+		return botRunActivity{}, false
+	}
+	lookup := func(key string) (botRunActivity, bool) {
+		if !st.runs.isRunning(key) {
+			return botRunActivity{}, false
+		}
+		if snap, ok := st.runs.snapshotActivity(key); ok {
+			return snap, true
+		}
+		return botRunActivity{}, true
+	}
+	for _, ch := range b.Chats {
+		if act, ok := lookup(a.botRunKey(botViewChat, b.ID+":"+ch.ID)); ok {
+			return act, true
+		}
+	}
+	for _, w := range b.Workers {
+		if act, ok := lookup(a.botRunKey(botViewWorker, w.ID)); ok {
+			return act, true
+		}
+	}
+	return botRunActivity{}, false
+}
+
+// renderBotRunningSub shows the live "Running · elapsed · activity" sub-label
+// with a ticking duration for running bots in the sidebar.
+func (a *App) renderBotRunningSub(pal components.Palette, act botRunActivity) {
+	elapsedSig := bindLiveElapsed(nil, func() time.Time { return act.startedAt }, nil)
+	label := ui.NewMemo(func() string {
+		_ = a.sig.locale.Get()
+		elapsed := elapsedSig.Get()
+		if elapsed == "" {
+			return a.t("status.running")
+		}
+		if act.label != "" {
+			return a.tf("bots.runningElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act.label})
+		}
+		return a.tf("bots.runningElapsed", map[string]any{"elapsed": elapsed})
+	})
+	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+	})
+}
+
+// botRunActivitySnapshot returns the live activity snapshot for a run key while
+// a desktop-owned run is active. Resident (mobile-initiated) runs are active
+// but expose no snapshot, so freshness slots render nothing for them.
+func (a *App) botRunActivitySnapshot(runKey string) (botRunActivity, bool) {
+	st := a.bots
+	if st == nil || runKey == "" || !st.runs.isRunning(runKey) {
+		return botRunActivity{}, false
+	}
+	return st.runs.snapshotActivity(runKey)
 }

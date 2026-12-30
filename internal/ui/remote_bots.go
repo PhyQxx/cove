@@ -1261,10 +1261,10 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 				a.renderBotTriggerHeader(pal, "rb", m, ts.triggerKind, ts.triggerLabel)
 			})
 
-			a.renderBotWorkStatusReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, bool) {
+			a.renderBotWorkStatusReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, string, bool) {
 				_, m, ok := lookup()
-				return m, ok
-			})
+				return m, "", ok
+			}, nil)
 
 			// Keep remote worklog disclosures isolated from local bots state and mounted
 			// outside per-delta body rebuilds so hover highlights stay stable.
