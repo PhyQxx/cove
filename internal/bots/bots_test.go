@@ -1314,6 +1314,30 @@ func TestBuiltInTemplatesCatalogIntegrity(t *testing.T) {
 	}
 }
 
+func TestProjectAuditorTemplateInstantiates(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(CreateBotInput{
+		Name:       "Project Audit",
+		TemplateID: "project-auditor",
+		Provider:   "claude",
+		OwnerName:  "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot(project-auditor): %v", err)
+	}
+	if !strings.Contains(b.Soul, "Project Audit") {
+		t.Fatalf("expected project-auditor SOUL.md applied, got %q", b.Soul)
+	}
+	for _, au := range b.Automations {
+		if au.Enabled {
+			t.Fatalf("expected template automations to default paused, got %+v", b.Automations)
+		}
+	}
+}
+
 func TestRepoPathGrantDoesNotAuthorizeSibling(t *testing.T) {
 	first := filepath.Join(t.TempDir(), "one", "sample")
 	second := filepath.Join(t.TempDir(), "two", "sample")
