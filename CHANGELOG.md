@@ -4,6 +4,38 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## mobile-v0.10.0 (2026-12-29)
+
+### iOS
+
+Changes since `mobile-v0.9.0`.
+
+- feat(mobile): save and switch hosts from the sidebar (#425)
+- fix(diff): repaint immediately on Select All and eliminate exponential Markdown lookup (#420)
+- fix(quota): run host quota probes concurrently and honor Claude settings env (#415)
+- fix(windows): prevent background git and CLI helpers from opening console windows (#408)
+- feat(chat): support multiple quotes in a reply (#400)
+
+### Android
+
+Changes since `mobile-v0.9.0`.
+
+- feat(mobile): save and switch hosts from the sidebar (#425)
+- fix(diff): repaint immediately on Select All and eliminate exponential Markdown lookup (#420)
+- fix(quota): run host quota probes concurrently and honor Claude settings env (#415)
+- fix(windows): prevent background git and CLI helpers from opening console windows (#408)
+- feat(chat): support multiple quotes in a reply (#400)
+
+## v0.59.1 (2026-12-29)
+
+Changes since `v0.59.0`.
+
+- fix(bots): keep sidebar rows and stop button mounted during streaming (#435)
+- fix(ui): keep worktrees in sidebar without placeholder sessions (#434)
+- fix(ui): complete reply on turn result while background tasks run (#433)
+- fix(agent): show configured Pi model display names (#432)
+- fix(agent): handle Codex MCP elicitation for Computer Use (#427)
+
 ## v0.59.0 (2026-12-26)
 
 Changes since `v0.58.1`.
