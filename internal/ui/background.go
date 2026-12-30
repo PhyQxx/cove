@@ -278,6 +278,7 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 		// A missing journal with a pending request is safe to submit under its old ID.
 		retryReq := run.request
 		a.applyAntigravityAuth(&retryReq)
+		a.applyCodexAccount(&retryReq, a.effectiveCodexAccountID(th))
 		startErr = a.background.client.Start(run.ctx, run.id, remote.DesktopRunRequest{RunRequest: retryReq})
 		err = startErr
 		if startErr == nil || errors.Is(startErr, remote.ErrDesktopStartUnknown) {

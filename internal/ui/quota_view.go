@@ -101,7 +101,11 @@ func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {
 				renderProviderIcon(provider, 16, pal)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(model.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+				title := model.Name
+				if provider == ProviderCodex && len(a.CodexAccounts) > 0 {
+					title += " · " + a.codexAccountLabel(a.DefaultCodexAccount)
+				}
+				ui.Text(title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				ui.Text(status).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			})
 			if installed && entry != nil && len(entry.reading.Windows) > 0 {

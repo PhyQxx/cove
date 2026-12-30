@@ -189,6 +189,7 @@ type SavedThread struct {
 	TUIStartedAt     string            `json:"tui_started_at,omitempty"`
 	Mode             int               `json:"mode,omitempty"`
 	ModeKey          string            `json:"mode_key,omitempty"`
+	CodexAccountID   string            `json:"codex_account_id,omitempty"`
 	Pinned           bool              `json:"pinned,omitempty"`
 	ReviewNotes      []SavedReviewNote `json:"review_notes,omitempty"`
 	Messages         []SavedMessage    `json:"messages,omitempty"`
@@ -272,6 +273,14 @@ type SavedSidebar struct {
 	CollapsedWorktrees map[string]bool   `json:"collapsed_worktrees,omitempty"`
 }
 
+// CodexAccount stores a named Codex CLI account profile backed by an
+// isolated CODEX_HOME directory.
+type CodexAccount struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CodexHome string `json:"codex_home,omitempty"` // Empty means default (~/.codex or $CODEX_HOME)
+}
+
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
 	Onboarded            bool              `json:"onboarded"`
@@ -284,6 +293,8 @@ type Preferences struct {
 	DefaultEfforts       map[string]string `json:"default_efforts,omitempty"`
 	DefaultModes         map[string]string `json:"default_modes,omitempty"`
 	AntigravityUseAPIKey bool              `json:"antigravity_use_api_key,omitempty"`
+	CodexAccounts        []CodexAccount    `json:"codex_accounts,omitempty"`
+	DefaultCodexAccount  string            `json:"default_codex_account,omitempty"`
 	LastBaseBranches     map[string]string `json:"last_base_branches,omitempty"`
 	Repos                []SavedRepo       `json:"repos,omitempty"`
 	Threads              []SavedThread     `json:"threads,omitempty"`

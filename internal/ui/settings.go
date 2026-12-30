@@ -1338,7 +1338,12 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			desc := a.t(m.DescKey)
 			prov := m.Provider
 			modelText, _, _ := a.settingsDefaultModelDisplay(pal, prov)
-			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, a.t("history.import"), a.t("settings.agents.antigravityAPIKeyTitle"), "agent", "model", "default", "update", "version", "install", "gemini", "api key", "更新", "版本", "安装", "密钥") {
+			var extraSearch []string
+			if prov == ProviderCodex {
+				extraSearch = []string{a.t("settings.agents.codexAccountsTitle"), "account", "账号"}
+			}
+			searchFields := append([]string{m.Name, m.CLI, desc, defaultModelLabel, modelText, a.t("history.import"), a.t("settings.agents.antigravityAPIKeyTitle"), "agent", "model", "default", "update", "version", "install", "gemini", "api key", "更新", "版本", "安装", "密钥"}, extraSearch...)
+			if !quotaMatch && !matchesQuery(q, searchFields...) {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
@@ -1410,6 +1415,9 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 				}
 				if installed && prov == ProviderAntigravity {
 					a.renderAntigravityAPIKeySection(pal, "settings-agy-key-", 44)
+				}
+				if installed && prov == ProviderCodex {
+					a.renderCodexAccountsSection(pal, "settings-codex-acct-", 44)
 				}
 				a.renderAgentQuota(pal, m, installed)
 			})

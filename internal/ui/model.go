@@ -521,6 +521,7 @@ type Thread struct {
 	ForkPending            bool              // Next turn forks SessionID into a new child session
 	Mode                   agent.PermissionMode
 	SessionMode            agent.PermissionMode
+	CodexAccountID         string
 	ContextWindowID        string
 	ContextOptions         *agent.ContextWindowConfig
 	AvailableCommands      []agent.SlashCommand
