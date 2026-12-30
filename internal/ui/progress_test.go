@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -465,5 +467,46 @@ func TestBotContextMenuReorderAndPin(t *testing.T) {
 	}
 	if got := names(); len(got) != 3 || got[0] != "Bravo" || got[1] != "Alpha" || got[2] != "Charlie" {
 		t.Fatalf("order after unpin %v, want Bravo dropped to the top of the unpinned group", got)
+	}
+}
+
+func TestBotChatRowShowsRunningProgress(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "StarBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat2, err := mgr.CreateChat(bot.ID, "Chat 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := a.ensureBotsState()
+	runKey := a.botRunKey(botViewChat, bot.ID+":"+chat2.ID)
+	st.runs.set(runKey, func() {})
+	st.runs.setActivity(runKey, "执行 git status")
+
+	a.openBotChat(bot.ID, chat2.ID)
+	tt.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-chat-running.png"), tt.Image())
+	}
+
+	// Both the bot row and the running chat row ("Chat 2") display live progress.
+	count := 0
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "执行 git status") {
+			count++
+		}
+	}
+	if count < 2 {
+		t.Fatalf("expected running activity in both bot row and Chat 2 row (got %d occurrences), texts=%q", count, tt.Texts())
 	}
 }

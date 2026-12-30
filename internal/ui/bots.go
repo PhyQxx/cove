@@ -1356,8 +1356,21 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					chBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 				}
 				chBtn.Children(func() {
-					components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
-					ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					chRunKey := a.botRunKey(botViewChat, b.ID+":"+ch.ID)
+					chRunning := !b.Paused && a.isBotRunActive(chRunKey)
+					if chRunning {
+						chAct, _ := a.botRunActivitySnapshot(chRunKey)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+								components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
+								ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+							})
+							a.renderBotRunningSub(pal, chAct)
+						})
+					} else {
+						components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
+						ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					}
 					if chUnread > 0 && !chActive {
 						ui.Box().Key("bot-chat-unread-"+b.ID+"-"+ch.ID).Style(
 							s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true),
