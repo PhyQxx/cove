@@ -11,6 +11,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/components"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -281,14 +282,23 @@ func TestSidebarBotRowShowsRunningStatus(t *testing.T) {
 	a.startBotChatTurn(bot, chatID, "Run the checks")
 
 	runningPrefix := templatePrefix(a, "bots.runningElapsed", "{elapsed}")
-	frameUntil(t, tt, "sidebar running status visible", func() bool {
+	deadline := time.Now().Add(5 * time.Second)
+	foundRunning := false
+	for time.Now().Before(deadline) {
+		tt.Frame()
 		for _, txt := range tt.Texts() {
 			if strings.HasPrefix(txt, runningPrefix) && strings.Contains(txt, "go test ./internal/bots") {
-				return true
+				foundRunning = true
+				break
 			}
 		}
-		return false
-	})
+		if foundRunning {
+			break
+		}
+	}
+	if !foundRunning {
+		t.Fatalf("expected sidebar running status %q, texts=%q", runningPrefix, tt.Texts())
+	}
 
 	freshPrefix := templatePrefix(a, "chat.lastActivityAgo", "{duration}")
 	if !frameHasTemplate(tt, a, "chat.lastActivityAgo", "{duration}") {
@@ -299,4 +309,161 @@ func TestSidebarBotRowShowsRunningStatus(t *testing.T) {
 	frameUntil(t, tt, "sidebar status back to idle connectors", func() bool {
 		return tt.HasText(a.tf("bots.connectorsOnline", map[string]any{"count": 0}))
 	})
+}
+
+func TestBotWorkerRowLabelAndStatusColor(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	if got := a.botWorkerRowLabel(bots.BotWorker{Branch: "bot/x-123"}); got != "bot/x-123" {
+		t.Fatalf("branch label = %q", got)
+	}
+	if got := a.botWorkerRowLabel(bots.BotWorker{Title: "修复计划页"}); got != "修复计划页" {
+		t.Fatalf("title fallback = %q", got)
+	}
+	if got := a.botWorkerRowLabel(bots.BotWorker{RepoName: "lims"}); got != "lims" {
+		t.Fatalf("repo fallback = %q", got)
+	}
+	fallback := a.t("bots.workerUntitled")
+	if got := a.botWorkerRowLabel(bots.BotWorker{}); got != fallback {
+		t.Fatalf("empty fallback = %q, want %q", got, fallback)
+	}
+
+	pal := components.NewPalette(false)
+	cases := []struct {
+		status string
+		want   s.Color
+	}{
+		{"running", pal.Link},
+		{"waiting", pal.Warning},
+		{"error", pal.Danger},
+		{"ready", pal.Success},
+		{"queued", pal.TextMuted},
+		{"", pal.TextMuted},
+	}
+	for _, tc := range cases {
+		if got := botWorkerStatusColor(pal, tc.status); got != tc.want {
+			t.Fatalf("status %q color mismatch", tc.status)
+		}
+	}
+}
+
+func TestSidebarQueuedWorkerShowsLabelInsteadOfBareDot(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "OpsBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A worker dispatched before its worktree exists carries no branch yet;
+	// the sidebar row must still show a meaningful label, not a bare dot.
+	if _, err := mgr.RegisterWorker(bot.ID, bots.BotWorker{Status: "queued", RepoName: "xingyun-lims", Title: "检查部门 BO6 改版"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a.openBotChat(bot.ID, bot.Chats[0].ID)
+	tt.Frame()
+	if !tt.HasText("检查部门 BO6 改版") {
+		t.Fatalf("expected queued worker title in sidebar, texts=%q", tt.Texts())
+	}
+
+	// Fully anonymous legacy workers fall back to the localized label.
+	if _, err := mgr.RegisterWorker(bot.ID, bots.BotWorker{Status: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+	frameUntil(t, tt, "untitled worker fallback visible", func() bool {
+		return tt.HasText(a.t("bots.workerUntitled"))
+	})
+}
+
+func TestBotContextMenuReorderAndPin(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	for _, name := range []string{"Alpha", "Bravo", "Charlie"} {
+		if _, err := mgr.CreateBot(bots.CreateBotInput{Name: name, Provider: "claude", OwnerName: "Owner"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idByName := func(name string) string {
+		for _, b := range mgr.Bots() {
+			if b.Name == name {
+				return b.ID
+			}
+		}
+		return ""
+	}
+	names := func() []string {
+		out := []string{}
+		for _, b := range mgr.Bots() {
+			out = append(out, b.Name)
+		}
+		return out
+	}
+	bravoID := idByName("Bravo")
+	if bravoID == "" {
+		t.Fatal("missing Bravo")
+	}
+
+	a.setActivePage("bots")
+	tt.Frame()
+
+	// Middle bot shows both relative moves; clicking down swaps with Charlie.
+	a.openBotContextMenu("bot", bravoID, ui.Rect{})
+	tt.Frame()
+	if !tt.HasText(a.t("bots.moveUp")) || !tt.HasText(a.t("bots.moveDown")) || !tt.HasText(a.t("bots.pin")) {
+		t.Fatalf("expected reorder and pin menu items, texts=%q", tt.Texts())
+	}
+	if err := tt.Click(a.t("bots.moveDown")); err != nil {
+		t.Fatalf("click move down: %v", err)
+	}
+	tt.Frame()
+	got := names()
+	if len(got) != 3 || got[0] != "Alpha" || got[1] != "Charlie" || got[2] != "Bravo" {
+		t.Fatalf("order after move down %v, want Alpha/Charlie/Bravo", got)
+	}
+
+	// Pinning Bravo jumps it above the unpinned bots with a persistent flag.
+	a.openBotContextMenu("bot", bravoID, ui.Rect{})
+	tt.Frame()
+	if err := tt.Click(a.t("bots.pin")); err != nil {
+		t.Fatalf("click pin: %v", err)
+	}
+	tt.Frame()
+	got = names()
+	if len(got) != 3 || got[0] != "Bravo" || got[1] != "Alpha" || got[2] != "Charlie" {
+		t.Fatalf("order after pin %v, want Bravo first", got)
+	}
+	bravo := mgr.BotByID(bravoID)
+	if bravo == nil || !bravo.Pinned {
+		t.Fatal("Bravo must be flagged pinned")
+	}
+
+	// The pinned bot no longer offers a relative move up past the boundary.
+	a.openBotContextMenu("bot", bravoID, ui.Rect{})
+	tt.Frame()
+	if tt.HasText(a.t("bots.moveUp")) {
+		t.Fatalf("first visible bot must not offer move up, texts=%q", tt.Texts())
+	}
+	if err := tt.Click(a.t("bots.unpin")); err != nil {
+		t.Fatalf("click unpin: %v", err)
+	}
+	tt.Frame()
+	if bravo := mgr.BotByID(bravoID); bravo != nil && bravo.Pinned {
+		t.Fatal("Bravo must be unpinned")
+	}
+	if got := names(); len(got) != 3 || got[0] != "Bravo" || got[1] != "Alpha" || got[2] != "Charlie" {
+		t.Fatalf("order after unpin %v, want Bravo dropped to the top of the unpinned group", got)
+	}
 }

@@ -1157,6 +1157,16 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 
 	groups := mgr.Groups()
 	botsList := mgr.Bots()
+	// Pinned bots lead the list; each group keeps the stored registry order.
+	slices.SortStableFunc(botsList, func(x, y *bots.Bot) int {
+		if x.Pinned != y.Pinned {
+			if x.Pinned {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 
 	if len(botsList) == 0 && len(groups) == 0 {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -1284,6 +1294,9 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 					ui.Text(b.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					ui.Text(b.Provider).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					ui.Show(func() bool { return b.Pinned }, func() {
+						ui.Icon(icons.pin).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					})
 				})
 				sub := a.t("bots.paused")
 				if !b.Paused {
@@ -1374,7 +1387,8 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					}
 					wk := wkItem
 					wkActive := st.viewKind == botViewWorker && st.activeBotID == b.ID && st.activeWkID == wk.ID
-					wkBtn := ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
+					wkLabel := a.botWorkerRowLabel(wk)
+					wkBtn := ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Label(wkLabel).Style(
 						s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 						components.HoverTransition,
 					).OnClick(func() { a.openBotWorker(b.ID, wk.ID) })
@@ -1384,14 +1398,8 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 						wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 					}
 					wkBtn.Children(func() {
-						wkDot := pal.Success
-						if wk.Status == "waiting" {
-							wkDot = pal.Warning
-						} else if wk.Status == "running" {
-							wkDot = pal.Link
-						}
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
-						ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(botWorkerStatusColor(pal, wk.Status)), s.NoShrink(true))
+						ui.Text(wkLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 						if wk.Added > 0 {
 							ui.Text(fmt.Sprintf("+%d", wk.Added)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
 						}
@@ -4476,4 +4484,40 @@ func (a *App) botRunActivitySnapshot(runKey string) (botRunActivity, bool) {
 		return botRunActivity{}, false
 	}
 	return st.runs.snapshotActivity(runKey)
+}
+
+// botWorkerRowLabel picks the best display label for a worktree worker row:
+// branch first, then task title, then repo name, and finally a localized
+// fallback so freshly queued or legacy workers never render as a bare dot.
+func (a *App) botWorkerRowLabel(wk bots.BotWorker) string {
+	label := strings.TrimSpace(wk.Branch)
+	if label == "" {
+		label = strings.TrimSpace(wk.Title)
+	}
+	if label == "" {
+		label = strings.TrimSpace(wk.RepoName)
+	}
+	if label == "" {
+		label = a.t("bots.workerUntitled")
+	}
+	return label
+}
+
+// botWorkerStatusColor maps a worktree worker's status onto the semantic dot
+// color: blue while running, amber while waiting on approval, red on error,
+// green once ready, and muted ink for queued/unknown states that have not
+// started producing work yet.
+func botWorkerStatusColor(pal components.Palette, status string) s.Color {
+	switch status {
+	case "running":
+		return pal.Link
+	case "waiting":
+		return pal.Warning
+	case "error":
+		return pal.Danger
+	case "ready", "done":
+		return pal.Success
+	default: // "queued", "", unknown legacy values
+		return pal.TextMuted
+	}
 }

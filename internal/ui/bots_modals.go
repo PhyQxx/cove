@@ -1345,7 +1345,7 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 		const menuW float32 = 200
 		menuH := float32(96)
 		if st.ctxMenuKind == "bot" {
-			menuH = 160
+			menuH = 300
 		}
 		anchor := st.ctxMenuAnchor
 		x, y := components.ClampPosition(anchor.X+16, anchor.Y+anchor.H+4, menuW, menuH, 12, a.currentWinBounds())
@@ -1371,6 +1371,32 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 					a.closeBotContextMenu()
 					a.openExternalURL(mgr.Store().BotDir(b.Slug))
 				})
+				components.MenuDivider(pal)
+				pinLabel := a.t("bots.pin")
+				pinIcon := icons.pin
+				if b.Pinned {
+					pinLabel = a.t("bots.unpin")
+					pinIcon = icons.unpin
+				}
+				components.MenuItem(pal, "bot-ctx-pin", pinIcon, pinLabel, "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					mgr.SetBotPinned(b.ID, !b.Pinned)
+				})
+				// Relative moves stay inside the bot's pinned group; the items
+				// disappear at the visible edges instead of turning into no-ops.
+				if mgr.CanMoveBot(b.ID, -1) {
+					components.MenuItem(pal, "bot-ctx-up", icons.arrowUp, a.t("bots.moveUp"), "", nil).OnClick(func() {
+						a.closeBotContextMenu()
+						mgr.MoveBot(b.ID, -1)
+					})
+				}
+				if mgr.CanMoveBot(b.ID, 1) {
+					components.MenuItem(pal, "bot-ctx-down", icons.arrowDown, a.t("bots.moveDown"), "", nil).OnClick(func() {
+						a.closeBotContextMenu()
+						mgr.MoveBot(b.ID, 1)
+					})
+				}
+				components.MenuDivider(pal)
 				components.MenuItem(pal, "bot-ctx-pause", pauseIcon, pauseLabel, "", nil).OnClick(func() {
 					a.closeBotContextMenu()
 					_, _ = mgr.TogglePause(b.ID)
