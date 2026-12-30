@@ -345,15 +345,17 @@ func (doc claudeModelSettings) models() []ModelChoice {
 // or ~/.codex) so Cove shows the exact models and reasoning effort tiers
 // available to the user's installed Codex CLI.
 func FetchCodexModels() ([]ModelChoice, error) {
-	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
-	if codexHome == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		codexHome = filepath.Join(home, ".codex")
+	return FetchCodexModelsForHome("")
+}
+
+// FetchCodexModelsForHome reads models_cache.json from codexHome (or
+// DefaultCodexHome when empty).
+func FetchCodexModelsForHome(codexHome string) ([]ModelChoice, error) {
+	dir := ResolveCodexHome(codexHome)
+	if dir == "" {
+		return nil, os.ErrNotExist
 	}
-	raw, err := os.ReadFile(filepath.Join(codexHome, "models_cache.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "models_cache.json"))
 	if err != nil {
 		return nil, err
 	}

@@ -636,6 +636,7 @@ func (a *App) runBotStream(
 		}
 		handleReady := make(chan struct{})
 		a.applyAntigravityAuth(&req)
+		a.applyCodexAccount(&req, a.DefaultCodexAccount)
 
 		handle, startErr := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			textMu.Lock()
@@ -711,7 +712,7 @@ func (a *App) runBotStream(
 			case agent.EventSessionConfig:
 				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
 					a.postOnUI(func() {
-						key := modelCatalogKey{Provider(req.Provider), req.WorktreePath}
+						key := modelCatalogKey{provider: Provider(req.Provider), workDir: req.WorktreePath}
 						a.workspaceCatalog(key, a.CLIStatus[req.Provider]).modes = ev.SessionConfig.Modes
 						a.markBots()
 					})
@@ -1282,6 +1283,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		a.applyAntigravityAuth(&req)
+		a.applyCodexAccount(&req, a.DefaultCodexAccount)
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
@@ -1393,6 +1395,7 @@ func (a *App) newDesktopMemoryExecutor() bots.AgentExecutor {
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		a.applyAntigravityAuth(&req)
+		a.applyCodexAccount(&req, a.DefaultCodexAccount)
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()

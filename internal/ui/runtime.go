@@ -247,8 +247,9 @@ func (a *App) hasWorktreePath(p string) bool {
 }
 
 type modelCatalogKey struct {
-	provider Provider
-	workDir  string
+	provider  Provider
+	workDir   string
+	codexHome string
 }
 
 type modelCatalog struct {
@@ -278,7 +279,7 @@ func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
 	if !status.Installed || status.InWSL() {
 		return
 	}
-	key := modelCatalogKey{prov, workDir}
+	key := modelCatalogKey{provider: prov, workDir: workDir}
 	catalog := a.workspaceCatalog(key, status)
 	if catalog.checkingModes || len(catalog.modes) > 0 {
 		return
@@ -336,17 +337,29 @@ func (a *App) RefreshModelCatalogs() {
 		return
 	}
 	for _, option := range availableModels {
+		if option.Provider == ProviderCodex {
+			a.refreshModelsAsyncForHome(option.Provider, "", a.effectiveCodexHome(a.DefaultCodexAccount))
+			continue
+		}
 		a.refreshModelsAsync(option.Provider, "")
 	}
 }
 
 func (a *App) refreshWorkspaceModelsAsync(p Provider, workDir string) {
 	if agent.UsesWorkspaceModels(agent.Provider(p)) {
+		if p == ProviderCodex {
+			a.refreshModelsAsyncForHome(p, workDir, a.effectiveCodexHome(a.DefaultCodexAccount))
+			return
+		}
 		a.refreshModelsAsync(p, workDir)
 	}
 }
 
 func (a *App) refreshModelsAsync(p Provider, workDir string) {
+	a.refreshModelsAsyncForHome(p, workDir, "")
+}
+
+func (a *App) refreshModelsAsyncForHome(p Provider, workDir, codexHome string) {
 	provider := agent.Provider(p)
 	status := a.CLIStatus[provider]
 	if !status.Installed || status.InWSL() {
@@ -356,7 +369,10 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 	if !workspaceModels {
 		workDir = ""
 	}
-	key := modelCatalogKey{p, workDir}
+	if p != ProviderCodex {
+		codexHome = ""
+	}
+	key := modelCatalogKey{provider: p, workDir: workDir, codexHome: codexHome}
 	catalog := a.workspaceCatalog(key, status)
 	if catalog.loading {
 		return
@@ -372,7 +388,7 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 		var err error
 		switch {
 		case workspaceModels:
-			models, err = agent.FetchWorkspaceModels(ctx, provider, status.Path, workDir)
+			models, err = agent.FetchWorkspaceModelsForHome(ctx, provider, status.Path, workDir, codexHome)
 		case p == ProviderPi:
 			models, err = agent.FetchPiModels(ctx, status.Path)
 		case p == ProviderAntigravity:
@@ -432,8 +448,9 @@ func (a *App) RefreshCLIStatus() {
 			}
 			a.runOnUI(func() {
 				a.CLIAuth = auth
-				delete(a.modelCatalogs, modelCatalogKey{ProviderZCode, ""})
+				delete(a.modelCatalogs, modelCatalogKey{provider: ProviderZCode})
 				a.applyCLIStatus(status)
+				a.refreshCodexAccountsAuth()
 				a.RefreshModelCatalogs()
 			})
 		}()
@@ -1106,6 +1123,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		req.HookURL = a.HookServer.ThreadURL(th.ID)
 	}
 	a.applyAntigravityAuth(&req)
+	a.applyCodexAccount(&req, a.effectiveCodexAccountID(th))
 
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
 
@@ -2890,6 +2908,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		req.WorkspaceModes = append([]agent.PermissionOption(nil), catalog.modes...)
 	}
 	a.applyAntigravityAuth(&req)
+	a.applyCodexAccount(&req, a.effectiveCodexAccountID(th))
 
 	// Show the command preview while the background launch resolves any
 	// installation-dependent arguments.

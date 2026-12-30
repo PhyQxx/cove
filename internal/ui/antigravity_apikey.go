@@ -57,7 +57,7 @@ func (a *App) applyAntigravityAuth(req *agent.RunRequest) {
 
 func (a *App) invalidateAntigravityModels() {
 	if a.modelCatalogs != nil {
-		delete(a.modelCatalogs, modelCatalogKey{ProviderAntigravity, ""})
+		delete(a.modelCatalogs, modelCatalogKey{provider: ProviderAntigravity})
 	}
 	if a.CLIStatus != nil && a.CLIStatus[agent.ProviderAntigravity].Installed {
 		a.refreshModelsAsync(ProviderAntigravity, "")

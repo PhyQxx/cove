@@ -1818,6 +1818,20 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 										a.openModelPicker(pane, tab, true, model.Provider, workDir, modelWrap.Bounds())
 									})
 							})
+							if model.Provider == ProviderCodex && len(a.CodexAccounts) > 0 {
+								acctID := a.effectiveCodexAccountIDForTab(tab, nil)
+								acctLbl := a.codexAccountCompactLabel(acctID)
+								acctWrap := ui.Box().Key("blank-codex-acct-" + tab.ID)
+								acctWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "codex-account" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, acctLbl+" ▾", icons.user, pal.TextMuted, active).
+										Key("blank-codex-acct-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("codex-account", pane, tab, acctWrap.Bounds())
+										})
+								})
+							}
 							if !compact {
 								modeLbl, danger := a.composerMode(model.Provider, tab.NewMode, workDir, "")
 								modeCol := pal.TextMuted
@@ -4703,6 +4717,24 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 											a.openModelPicker(pane, tab, false, prov, expandHome(t.WorktreePath), anchor)
 										})
 								})
+								if prov == ProviderCodex && len(a.CodexAccounts) > 0 {
+									acctID := a.effectiveCodexAccountID(t)
+									acctLbl := a.codexAccountCompactLabel(acctID)
+									acctWrap := ui.Box().Key("comp-codex-acct-" + tab.ID)
+									acctWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "codex-account" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, acctLbl+" ▾", icons.user, pal.TextMuted, active).
+											Key("comp-codex-acct-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												anchor := acctWrap.Bounds()
+												if top := surface.Bounds().Y; top >= 240 {
+													anchor.Y = top
+												}
+												a.openSimplePicker("codex-account", pane, tab, anchor)
+											})
+									})
+								}
 								if !compact {
 									modeLbl, danger := a.composerMode(prov, mode, a.effectiveWorkDir(t), t.SessionMode)
 									modeCol := pal.TextMuted

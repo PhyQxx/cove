@@ -89,7 +89,14 @@ func (a *App) refreshAgentQuotas(force bool) {
 		if a.Win == nil {
 			return
 		}
-		read = agent.ReadQuota
+		read = func(ctx context.Context, cli agent.CLIStatus) (agent.Quota, error) {
+			if cli.Provider == agent.ProviderCodex {
+				if dir := a.effectiveCodexHome(a.DefaultCodexAccount); dir != "" {
+					return agent.ReadQuotaWithEnv(ctx, cli, []string{"CODEX_HOME=" + dir})
+				}
+			}
+			return agent.ReadQuota(ctx, cli)
+		}
 	}
 	now := time.Now()
 	var soonest time.Time
