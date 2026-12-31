@@ -1297,6 +1297,7 @@
   "bots.needsApproval": "Wartet auf Genehmigung",
   "bots.moveUp": "Nach oben",
   "bots.groupRunningMulti": "Läuft · {count} Bots · {activity}",
+  "bots.worktreeFailed": "Worktree-Erstellung fehlgeschlagen",
   "bots.groupRunningCount": "Läuft · {count} Bots",
   "bots.moveDown": "Nach unten",
   "bots.pin": "Anheften",

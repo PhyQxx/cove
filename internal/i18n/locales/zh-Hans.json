@@ -1297,6 +1297,7 @@
   "bots.needsApproval": "等待审批",
   "bots.moveUp": "上移",
   "bots.groupRunningMulti": "运行中 · {count} 个 Bot · {activity}",
+  "bots.worktreeFailed": "Worktree 创建失败",
   "bots.groupRunningCount": "运行中 · {count} 个 Bot",
   "bots.moveDown": "下移",
   "bots.pin": "置顶",

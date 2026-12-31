@@ -1297,6 +1297,7 @@
   "bots.needsApproval": "승인 대기",
   "bots.moveUp": "위로 이동",
   "bots.groupRunningMulti": "실행 중 · {count} Bot · {activity}",
+  "bots.worktreeFailed": "워크트리 생성 실패",
   "bots.groupRunningCount": "실행 중 · {count} Bot",
   "bots.moveDown": "아래로 이동",
   "bots.pin": "고정",

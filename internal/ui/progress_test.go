@@ -754,3 +754,31 @@ func TestQueuedWorkersClaimedByDesktop(t *testing.T) {
 		t.Fatalf("expected replacement waiting worker and superseded orphan, launched=%v superseded=%v workers=%v", launched, superseded, statuses)
 	}
 }
+
+func TestDispatchWorkersGetUniqueBranches(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Repos = []Repo{{Name: "lims", Path: filepath.Join(t.TempDir(), "lims")}}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "OpsBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two workers dispatched in the same second (e.g. a claim sweep adopting
+	// several queued tasks) must not share a branch: the worktree path is
+	// derived from it and a collision starves every later worker.
+	w1, err1 := a.dispatchBotWorkerForRepo(bot, bot.Chats[0].ID, "", "task one")
+	w2, err2 := a.dispatchBotWorkerForRepo(bot, bot.Chats[0].ID, "", "task two")
+	if err1 != nil || err2 != nil {
+		t.Fatalf("dispatch failed: %v / %v", err1, err2)
+	}
+	if w1.Branch == "" || w2.Branch == "" || w1.Branch == w2.Branch {
+		t.Fatalf("branches must be unique, got %q and %q", w1.Branch, w2.Branch)
+	}
+}
