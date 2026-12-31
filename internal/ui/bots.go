@@ -1426,9 +1426,10 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					}
 				})
 
-				// Worktree Workers attached to this specific Chat
+				// Worktree Workers attached to this specific Chat. Superseded
+				// records are adoption placeholders and stay out of the list.
 				for _, wkItem := range b.Workers {
-					if wkItem.ChatID != ch.ID {
+					if wkItem.ChatID != ch.ID || wkItem.Status == "superseded" {
 						continue
 					}
 					wk := wkItem
@@ -1443,6 +1444,11 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 						s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 						components.HoverTransition,
 					).OnClick(func() { a.openBotWorker(b.ID, wk.ID) })
+					wkBtn.OnPointer(func(ev ui.PointerEvent) {
+						if ev.Kind == ui.PointerPress && ev.Button == 1 {
+							a.openBotContextMenu("worker", b.ID+"::"+wk.ID, wkBtn.Bounds())
+						}
+					})
 					if wkActive {
 						wkBtn.Style(s.Background(pal.SurfaceActive))
 					} else {
@@ -4605,12 +4611,13 @@ func (a *App) botRunActivitySnapshot(runKey string) (botRunActivity, bool) {
 }
 
 // botWorkerRowLabel picks the best display label for a worktree worker row:
-// branch first, then task title, then repo name, and finally a localized
+// the human task title first (titles stay unique even when auto branches
+// collide), then the branch, then the repo name, and finally a localized
 // fallback so freshly queued or legacy workers never render as a bare dot.
 func (a *App) botWorkerRowLabel(wk bots.BotWorker) string {
-	label := strings.TrimSpace(wk.Branch)
+	label := strings.TrimSpace(wk.Title)
 	if label == "" {
-		label = strings.TrimSpace(wk.Title)
+		label = strings.TrimSpace(wk.Branch)
 	}
 	if label == "" {
 		label = strings.TrimSpace(wk.RepoName)

@@ -4516,3 +4516,34 @@ func (m *Manager) SetBotAvatarFile(botID, srcPath string) (string, error) {
 	m.notifyChange()
 	return spec, nil
 }
+
+// DeleteWorker removes a worktree worker from the bot. Cancelling a live turn
+// for this worker is the caller's responsibility.
+func (m *Manager) DeleteWorker(botID, workerID string) error {
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.endEdit()
+		return errors.New("bot not found")
+	}
+	found := false
+	bot.Workers = slices.DeleteFunc(bot.Workers, func(w BotWorker) bool {
+		if w.ID == workerID {
+			found = true
+			return true
+		}
+		return false
+	})
+	if !found {
+		m.endEdit()
+		return errors.New("worker not found")
+	}
+	err := m.store.SaveBot(bot)
+	m.endEdit()
+	if err == nil {
+		m.notifyChange()
+	}
+	return err
+}

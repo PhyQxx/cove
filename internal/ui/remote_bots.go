@@ -1079,7 +1079,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 								})
 
 								for _, wkItem := range b.Workers {
-									if wkItem.ChatID != ch.ID {
+									if wkItem.ChatID != ch.ID || wkItem.Status == "superseded" {
 										continue
 									}
 									wk := wkItem
