@@ -1768,6 +1768,47 @@ func TestRemoteBotQueueAutoDrainSteerAndCancel(t *testing.T) {
 	}
 	close(turn4.release)
 	<-turn4.done
+
+	t.Run("parallel group recipients", func(t *testing.T) {
+		b2, err := mgr.CreateBot(bots.CreateBotInput{Name: "Reviewer", Provider: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := mgr.CreateGroup("Team", []string{b1.ID, b2.ID}, "mention")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.bots.waitRuns()
+		defer h.CancelBotGroup(ctx, g.ID)
+		if err := h.SendBotGroupMessage(ctx, g.ID, "working"); err != nil {
+			t.Fatal(err)
+		}
+		first := waitTurn()
+		if err := h.SendBotGroupMessage(ctx, g.ID, "@Reviewer review"); err != nil {
+			t.Fatal(err)
+		}
+		second := waitTurn()
+		if err := h.SendBotGroupMessage(ctx, g.ID, "@Reviewer follow up"); err != nil {
+			t.Fatal(err)
+		}
+		close(second.release)
+		next := waitTurn()
+		if !strings.Contains(next.prompt, "follow up") {
+			t.Fatal(next.prompt)
+		}
+		if err := h.CancelBotGroupTargets(ctx, g.ID, "@Reviewer stop"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-next.cancelled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("target was not stopped")
+		}
+		if !srv.bots.isRunActive("grp:" + g.ID + ":" + b1.ID) {
+			t.Fatal("stopped unrelated group member")
+		}
+		close(first.release)
+	})
 }
 
 func TestRemoteBotChatResetForwardsSessionCacheGenerationAndFreshSidecars(t *testing.T) {

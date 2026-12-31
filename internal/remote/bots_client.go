@@ -357,6 +357,10 @@ func (h Host) SteerBotGroupMessage(ctx context.Context, groupID, text string) er
 	return h.doMethod(ctx, http.MethodPost, "/bots/groups/"+url.PathEscape(groupID)+"/messages", BotMessageInput{Text: text, Steer: true}, nil)
 }
 
+func (h Host) CancelBotGroupTargets(ctx context.Context, groupID, text string) error {
+	return h.doMethod(ctx, http.MethodPost, "/bots/groups/"+url.PathEscape(groupID)+"/cancel-targets", BotMessageInput{Text: text}, nil)
+}
+
 func (h Host) CancelBotGroup(ctx context.Context, groupID string) error {
 	return h.doMethod(ctx, http.MethodPost, "/bots/groups/"+url.PathEscape(groupID)+"/cancel", struct{}{}, nil)
 }

@@ -11,7 +11,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
-	"cove/internal/chatquote"
 	"cove/internal/core"
 )
 
@@ -39,18 +38,6 @@ func (h *botsHub) isRunActive(key string) bool {
 	defer h.mu.Unlock()
 	_, ok := h.runs[key]
 	return ok
-}
-
-func (h *botsHub) isGroupActive(groupID string) bool {
-	prefix := "grp:" + groupID + ":"
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for k := range h.runs {
-		if strings.HasPrefix(k, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *botsHub) enqueue(key, text, sender string) (BotQueuedMessage, int) {
@@ -419,22 +406,6 @@ func (h *botsHub) drainWorkerQueue(botID, workerID string) {
 	_, _ = h.startWorkerTurn(b, workerID, next.Text)
 }
 
-func stripLeadingBotQuote(text string) string {
-	// The Bot manager handles Cove quotes. This fallback is for legacy Markdown.
-	if quotes, _ := chatquote.Split(text); len(quotes) > 0 {
-		return text
-	}
-	lines := strings.Split(text, "\n")
-	i := 0
-	for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
-		i++
-	}
-	if i == 0 {
-		return text
-	}
-	return strings.TrimSpace(strings.Join(lines[i:], "\n"))
-}
-
 func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 	if h.runner == nil {
 		_, err := h.mgr.RouteGroupMessage(groupID, sender, text)
@@ -447,11 +418,7 @@ func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 	}); err != nil {
 		return 0, err
 	}
-	routingText := stripLeadingBotQuote(text)
-	if routingText == "" {
-		routingText = text
-	}
-	responders := h.mgr.ResolveGroupResponders(groupID, routingText)
+	responders := h.mgr.ResolveGroupResponders(groupID, text)
 	for _, responder := range responders {
 		b := responder
 		mcpServers := h.mgr.ResolveMCPServers(b.ID)
@@ -505,18 +472,22 @@ func (h *botsHub) drainGroupQueue(groupID string) {
 		h.clearQueue(queueKey)
 		return
 	}
-	if h.isGroupActive(groupID) {
-		return
+	h.groupDispatch.Lock()
+	defer h.groupDispatch.Unlock()
+	for _, item := range h.snapshotQueues()[queueKey] {
+		if len(h.busyGroupTargets(context.Background(), nil, groupID, item.Text)) > 0 {
+			continue
+		}
+		next, ok := h.removeQueued(queueKey, item.ID)
+		if !ok {
+			continue
+		}
+		sender := next.Sender
+		if sender == "" {
+			sender = "Owner"
+		}
+		_, _ = h.startGroupTurn(groupID, sender, next.Text)
 	}
-	next, ok := h.popQueued(queueKey)
-	if !ok {
-		return
-	}
-	sender := next.Sender
-	if sender == "" {
-		sender = "Owner"
-	}
-	_, _ = h.startGroupTurn(groupID, sender, next.Text)
 }
 
 func (h *botsHub) drainIdleQueues() {
@@ -560,9 +531,6 @@ func (h *botsHub) drainIdleQueues() {
 			}
 		case strings.HasPrefix(key, "grp:"):
 			grpID := strings.TrimPrefix(key, "grp:")
-			if h.isGroupActiveAny(ctx, nil, grpID) {
-				continue
-			}
 			h.drainGroupQueue(grpID)
 		}
 	}
@@ -575,6 +543,27 @@ func (s *Server) handleCancelBotGroup(w http.ResponseWriter, r *http.Request, _ 
 	}
 	groupID := r.PathValue("id")
 	cancelled := bh.cancelGroupAny(r.Context(), s.engine, groupID)
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
+}
+
+func (s *Server) handleCancelBotGroupTargets(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	var in BotMessageInput
+	if err := decodeJSON(w, r, &in); err != nil || strings.TrimSpace(in.Text) == "" {
+		writeJSONError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	bh.groupDispatch.Lock()
+	defer bh.groupDispatch.Unlock()
+	cancelled := false
+	for _, key := range bh.busyGroupTargets(r.Context(), s.engine, r.PathValue("id"), in.Text) {
+		if bh.cancelRunAny(r.Context(), s.engine, key) {
+			cancelled = true
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
 }
 
@@ -672,7 +661,11 @@ func (h *botsHub) steerQueuedByKey(ctx context.Context, eng WorkspaceBackend, ke
 		if h.mgr.GroupByID(groupID) == nil {
 			return fmt.Errorf("group not found")
 		}
-		h.cancelGroupAny(ctx, eng, groupID)
+		h.groupDispatch.Lock()
+		defer h.groupDispatch.Unlock()
+		for _, key := range h.busyGroupTargets(ctx, eng, groupID, qm.Text) {
+			h.cancelRunAny(ctx, eng, key)
+		}
 		sender := qm.Sender
 		if sender == "" {
 			sender = "Owner"

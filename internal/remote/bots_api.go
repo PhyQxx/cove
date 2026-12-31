@@ -117,14 +117,15 @@ type botsHub struct {
 	forwardWorkerPR      func(ctx context.Context, botID, workerID string, draft bool) bool
 	defaultModelResolver func(agent.Provider) string
 
-	mu          sync.Mutex
-	runWG       sync.WaitGroup
-	nextRunID   uint64
-	nextQueueID uint64
-	runs        map[string]runEntry
-	queues      map[string][]BotQueuedMessage
-	approvals   map[string]func(bool)
-	subs        map[chan struct{}]struct{}
+	groupDispatch sync.Mutex // Serialize admission and registration of group turns.
+	mu            sync.Mutex
+	runWG         sync.WaitGroup
+	nextRunID     uint64
+	nextQueueID   uint64
+	runs          map[string]runEntry
+	queues        map[string][]BotQueuedMessage
+	approvals     map[string]func(bool)
+	subs          map[chan struct{}]struct{}
 }
 
 // applyBotCodexHome injects the bot's Codex account CODEX_HOME into req so
@@ -430,17 +431,16 @@ func (h *botsHub) isRunActiveAny(ctx context.Context, eng WorkspaceBackend, key 
 	return slices.Contains(h.peerActiveRunKeys(ctx, eng), key)
 }
 
-func (h *botsHub) isGroupActiveAny(ctx context.Context, eng WorkspaceBackend, groupID string) bool {
-	if h.isGroupActive(groupID) {
-		return true
-	}
-	prefix := "grp:" + groupID + ":"
-	for _, k := range h.peerActiveRunKeys(ctx, eng) {
-		if strings.HasPrefix(k, prefix) {
-			return true
+func (h *botsHub) busyGroupTargets(ctx context.Context, eng WorkspaceBackend, groupID, text string) []string {
+	active := h.allActiveRunKeys(ctx, eng)
+	var busy []string
+	for _, b := range h.mgr.ResolveGroupResponders(groupID, text) {
+		key := "grp:" + groupID + ":" + b.ID
+		if slices.Contains(active, key) {
+			busy = append(busy, key)
 		}
 	}
-	return false
+	return busy
 }
 
 func (h *botsHub) forwardCancelRun(ctx context.Context, eng WorkspaceBackend, key string) bool {
@@ -532,6 +532,7 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/bots/groups/{id}", s.requireAuth(s.handleDeleteBotGroup))
 	mux.HandleFunc("POST /api/v1/bots/groups/{id}/messages", s.requireAuth(s.handleSendBotGroupMessage))
 	mux.HandleFunc("POST /api/v1/bots/groups/{id}/cancel", s.requireAuth(s.handleCancelBotGroup))
+	mux.HandleFunc("POST /api/v1/bots/groups/{id}/cancel-targets", s.requireAuth(s.handleCancelBotGroupTargets))
 	mux.HandleFunc("POST /api/v1/bots/queue", s.requireAuth(s.handleBotQueueAction))
 }
 
@@ -1860,13 +1861,17 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	text := strings.TrimSpace(in.Text)
-	if bh.runner != nil && bh.isGroupActiveAny(r.Context(), s.engine, groupID) {
+	bh.groupDispatch.Lock()
+	defer bh.groupDispatch.Unlock()
+	if busy := bh.busyGroupTargets(r.Context(), s.engine, groupID, text); bh.runner != nil && len(busy) > 0 {
 		if !in.Steer {
 			qm, pos := bh.enqueue("grp:"+groupID, text, sender)
 			writeJSON(w, http.StatusAccepted, map[string]any{"queued": qm, "position": pos})
 			return
 		}
-		bh.cancelGroupAny(r.Context(), s.engine, groupID)
+		for _, key := range busy {
+			bh.cancelRunAny(r.Context(), s.engine, key)
+		}
 	}
 	responders, err := bh.startGroupTurn(groupID, sender, text)
 	if err != nil {

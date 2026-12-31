@@ -464,6 +464,25 @@ func (rb *remoteBotsState) isGroupActive(groupID string) bool {
 	return false
 }
 
+func (rb *remoteBotsState) groupTargetsBusy(groupID, text string) bool {
+	g := rb.groupByID(groupID)
+	if g == nil || strings.TrimSpace(text) == "" {
+		return false
+	}
+	var members []*bots.Bot
+	for _, id := range g.MemberBotIDs {
+		if b := rb.botByID(id); b != nil {
+			members = append(members, b)
+		}
+	}
+	for _, b := range bots.GroupResponders(g, members, text) {
+		if rb.isRunActive("grp:" + groupID + ":" + b.ID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (rb *remoteBotsState) queueFor(key string) []QueuedMessage {
 	items := rb.snap.Queues[key]
 	if len(items) == 0 {
@@ -2371,9 +2390,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 					area.Placeholder(func() string {
 						rb.rev.Get()
 						_ = a.sig.locale.Get()
-						if rb.isGroupActive(groupID) {
-							return a.t("chat.composerPlaceholderRunning")
-						}
+
 						name := ""
 						if g := rb.groupByID(groupID); g != nil {
 							name = g.Name
@@ -2405,7 +2422,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 						ui.DynamicOn(func() botComposerCTAKey {
 							rb.rev.Get()
 							hasDraft := strings.TrimSpace(rb.composerDraft.Get()) != ""
-							return a.snapshotBotComposerCTA(a.sig.locale.Get(), rb.isGroupActive(groupID), hasDraft)
+							return a.snapshotBotComposerCTA(a.sig.locale.Get(), rb.groupTargetsBusy(groupID, rb.composerDraft.Get()), hasDraft)
 						}, func(k botComposerCTAKey) {
 							a.renderBotComposerCTA(
 								pal,
@@ -2415,8 +2432,9 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 								sendGrp,
 								steerGrp,
 								func() {
+									draft := rb.composerDraft.Peek()
 									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-										return h.CancelBotGroup(ctx, groupID)
+										return h.CancelBotGroupTargets(ctx, groupID, draft)
 									}, nil)
 								},
 							)

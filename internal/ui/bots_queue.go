@@ -140,13 +140,13 @@ func (a *App) isBotGroupActive(g *bots.BotGroup) bool {
 	return false
 }
 
-func (a *App) cancelBotGroupRuns(g *bots.BotGroup) bool {
+func (a *App) cancelBotGroupTargets(mgr *bots.Manager, g *bots.BotGroup, text string) bool {
 	if g == nil {
 		return false
 	}
 	cancelled := false
-	for _, mid := range g.MemberBotIDs {
-		key := a.botRunKey(botViewGroup, g.ID+":"+mid)
+	for _, member := range mgr.ResolveGroupResponders(g.ID, text) {
+		key := a.botRunKey(botViewGroup, g.ID+":"+member.ID)
 		if a.bots != nil && a.bots.runs.cancel(key) {
 			cancelled = true
 		} else if a.isResidentBotRunActive(key) {
@@ -354,7 +354,7 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 	if g == nil {
 		return
 	}
-	if a.cancelBotGroupRuns(g) {
+	if a.cancelBotGroupTargets(mgr, g, txt) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
@@ -378,7 +378,7 @@ func (a *App) steerBotGroupQueuedMessage(groupID string, idx int) {
 	}
 	qm := q[idx]
 	a.removeBotQueuedMessage(queueKey, idx)
-	if a.cancelBotGroupRuns(g) {
+	if a.cancelBotGroupTargets(mgr, g, qm.Text) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
@@ -396,15 +396,16 @@ func (a *App) drainBotGroupQueue(groupID string) {
 		a.clearBotQueue(queueKey)
 		return
 	}
-	if a.isBotGroupActive(g) {
-		return
+	for idx := 0; idx < len(a.botQueue(queueKey)); {
+		next := a.botQueue(queueKey)[idx]
+		if a.groupComposerTargetsBusy(mgr, g, next.Text) {
+			idx++
+			continue
+		}
+		a.removeBotQueuedMessage(queueKey, idx)
+		a.requestBotScrollBottom("grp:" + groupID)
+		a.startBotGroupTurnWithAttachments(groupID, next.Text, next.Attachments)
 	}
-	next, ok := a.popBotQueuedMessage(queueKey)
-	if !ok {
-		return
-	}
-	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurnWithAttachments(groupID, next.Text, next.Attachments)
 }
 
 func (a *App) renderBotComposerCTA(

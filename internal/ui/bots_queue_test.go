@@ -332,3 +332,56 @@ func TestBotWorkerAndGroupQueueAutoDrain(t *testing.T) {
 		return !app.isBotGroupActive(mgr.GroupByID(grp.ID)) && len(app.botQueue(grpKey)) == 0
 	})
 }
+
+func TestGroupComposerActionsFollowRecipient(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester, mgr, alpha, runner := setupBotQueueTestApp(t, dark, "zh-Hans")
+		ids := []string{alpha.ID}
+		for _, name := range []string{"全局巡检", "项目体检"} {
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: name, Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, b.ID)
+		}
+		g, err := mgr.CreateGroup("星允产品", ids, "mention")
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.openBotGroup(g.ID)
+		click := func(text, label string) {
+			t.Helper()
+			app.bots.composerDraft.Set(text)
+			tester.Frame()
+			if err := tester.Click(label); err != nil {
+				t.Fatal(err)
+			}
+		}
+		click("@"+alpha.Name+" first", "发送")
+		first := waitTurnStart(t, tester, runner.started)
+		tester.Frame()
+		if _, ok := tester.Find("发送"); !ok {
+			t.Fatal("empty group composer should offer send")
+		}
+		click("@全局巡检 second", "发送")
+		second := waitTurnStart(t, tester, runner.started)
+		click("@项目体检 third", "发送")
+		third := waitTurnStart(t, tester, runner.started)
+		click("@全局巡检 follow up", "排队")
+		close(second.release)
+		followup := waitTurnStart(t, tester, runner.started)
+		if !strings.Contains(followup.prompt, "follow up") {
+			t.Fatal(followup.prompt)
+		}
+		click("@项目体检 steer", "插队")
+		steered := waitTurnStart(t, tester, runner.started)
+		<-third.done
+		if !app.isBotRunActive(app.botRunKey(botViewGroup, g.ID+":"+alpha.ID)) || !app.isBotRunActive(app.botRunKey(botViewGroup, g.ID+":"+ids[1])) {
+			t.Fatal("steer cancelled another recipient")
+		}
+		close(first.release)
+		close(followup.release)
+		close(steered.release)
+		frameUntil(t, tester, "all group turns completed", func() bool { return !app.isBotGroupActive(&g) })
+	}
+}

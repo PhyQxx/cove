@@ -3807,16 +3807,37 @@ func (m *Manager) ResolveGroupResponders(groupID, text string) []*Bot {
 			members = append(members, b)
 		}
 	}
+	return GroupResponders(g, members, text)
+}
+
+// GroupResponders resolves a draft against the group and its current members.
+func GroupResponders(g *BotGroup, members []*Bot, text string) []*Bot {
 	// Only mentions in the reply should address group members.
-	_, reply := chatquote.Split(text)
+	quotes, reply := chatquote.Split(text)
+	// Older clients quote with plain Markdown blockquotes.
+	if len(quotes) == 0 {
+		lines := strings.Split(text, "\n")
+		i := 0
+		for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
+			i++
+		}
+		if i > 0 {
+			if rest := strings.TrimSpace(strings.Join(lines[i:], "\n")); rest != "" {
+				reply = rest
+			}
+		}
+	}
 	responders, _ := ExtractMentionedBots(members, reply)
 	if len(responders) == 0 && len(g.MemberBotIDs) > 0 {
 		targetID := g.MemberBotIDs[0]
 		if g.ReplyMode != "" && g.ReplyMode != "mention" {
 			targetID = g.ReplyMode
 		}
-		if b := m.findBotLocked(targetID); b != nil && !b.Paused {
-			responders = append(responders, b)
+		for _, b := range members {
+			if b.ID == targetID && !b.Paused {
+				responders = append(responders, b)
+				break
+			}
 		}
 	}
 	return responders
@@ -4106,17 +4127,7 @@ func (m *Manager) RouteGroupMessageWithAttachments(groupID, senderName, text str
 			members = append(members, b)
 		}
 	}
-	_, reply := chatquote.Split(text)
-	responders, _ := ExtractMentionedBots(members, reply)
-	if len(responders) == 0 && len(g.MemberBotIDs) > 0 {
-		targetID := g.MemberBotIDs[0]
-		if g.ReplyMode != "" && g.ReplyMode != "mention" {
-			targetID = g.ReplyMode
-		}
-		if b := m.findBotLocked(targetID); b != nil && !b.Paused {
-			responders = append(responders, b)
-		}
-	}
+	responders := GroupResponders(g, members, text)
 
 	var responderIDs []string
 	for _, b := range responders {

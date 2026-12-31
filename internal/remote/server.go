@@ -59,6 +59,9 @@ func (s *Server) SetBots(mgr *bots.Manager, runner agent.Runner, prefsPath strin
 		return
 	}
 	s.bots = newBotsHub(mgr, runner, prefsPath)
+	if peer, ok := s.engine.(botRunsBackend); ok {
+		s.bots.desktopActiveRuns = peer.ActiveBotRuns
+	}
 }
 
 func (s *Server) setBotsHub(h *botsHub) {

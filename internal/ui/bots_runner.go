@@ -373,9 +373,7 @@ func (a *App) applyResidentBotRuns(resKeys []string) bool {
 				drainedGroups[groupID] = true
 				grpKey := a.botRunKey(botViewGroup, groupID)
 				if len(st.queues[grpKey]) > 0 && st.mgr != nil {
-					if grp := st.mgr.GroupByID(groupID); grp != nil && !a.isBotGroupActive(grp) {
-						a.drainBotGroupQueue(groupID)
-					}
+					a.drainBotGroupQueue(groupID)
 				}
 			}
 			continue

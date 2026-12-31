@@ -4029,7 +4029,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							a.sig.botsRev.Get()
 							_ = a.sig.locale.Get()
 							curGrp, _ := lookupGroup()
-							if a.groupComposerTargetsBusy(mgr, curGrp, st.composerDraft.Peek()) {
+							if len(st.composerAttachments) > 0 && a.groupComposerTargetsBusy(mgr, curGrp, st.composerDraft.Peek()) {
 								return a.t("chat.composerPlaceholderRunning")
 							}
 							name := g.Name
@@ -4141,7 +4141,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							curGrp, _ := lookupGroup()
 							// The send/stop split follows the draft's routing
 							// targets, not "any member is streaming".
-							return a.snapshotBotComposerCTA(a.sig.locale.Get(), a.groupComposerTargetsBusy(mgr, curGrp, st.composerDraft.Get()), hasDraft)
+							return a.snapshotBotComposerCTA(a.sig.locale.Get(), hasDraft && a.groupComposerTargetsBusy(mgr, curGrp, st.composerDraft.Get()), hasDraft)
 						}, func(k botComposerCTAKey) {
 							a.renderBotComposerCTA(
 								pal,
@@ -4158,7 +4158,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 								},
 								func() {
 									if curGrp, _ := lookupGroup(); curGrp != nil {
-										a.cancelBotGroupRuns(curGrp)
+										a.cancelBotGroupTargets(mgr, curGrp, st.composerDraft.Peek())
 									}
 								},
 							)

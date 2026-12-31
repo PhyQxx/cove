@@ -318,6 +318,7 @@ func TestBotsComposerStopClickableAcrossStreamingDeltas(t *testing.T) {
 			}
 			gTurnA := waitTurnStart(t, tt, runner.started)
 			gTurnB := waitTurnStart(t, tt, runner.started)
+			st.composerDraft.Set("@all follow up")
 			tt.Frame()
 			tt.Frame()
 
