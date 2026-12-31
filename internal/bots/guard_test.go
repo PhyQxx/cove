@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,6 +171,31 @@ func TestLocalSecretStoreReadOnlyGet(t *testing.T) {
 	got, err = NewLocalSecretStore(root).Get("bot/ro/token")
 	if err != nil || got != "tok_synthetic_ro" {
 		t.Fatalf("read-only Get (without lock file) = (%q, %v), want tok_synthetic_ro", got, err)
+	}
+}
+
+func TestControlEnvPreservesCallerPath(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("COVE_BIN", filepath.Join(root, "cove.exe"))
+	mgr, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(root, ".bin")
+	cliDir := filepath.Join(root, "cli")
+	env := mgr.ControlEnv("test-bot", "test-chat", []string{"Path=" + cliDir})
+	var paths []string
+	for _, kv := range env {
+		if key, _, _ := strings.Cut(kv, "="); strings.EqualFold(key, "PATH") {
+			paths = append(paths, kv)
+		}
+	}
+	want := []string{"Path=" + cliDir, "PATH=" + binDir}
+	if runtime.GOOS == "windows" {
+		want = []string{"Path=" + binDir + string(os.PathListSeparator) + cliDir}
+	}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("path entries = %q, want %q", paths, want)
 	}
 }
 

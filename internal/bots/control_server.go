@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/process"
 )
 
 // ControlServer exposes a private loopback-only HTTP API (127.0.0.1:<ephemeral>)
@@ -206,10 +208,10 @@ func (m *Manager) ControlEnv(botID, chatID string, baseEnv []string) []string {
 	binDir := m.EnsureCLIShim()
 	pathUpdated := false
 	for _, kv := range baseEnv {
-		if binDir != "" && strings.HasPrefix(kv, "PATH=") {
-			cur := strings.TrimPrefix(kv, "PATH=")
+		// On Windows a second PATH entry would shadow the caller's Path.
+		if key, cur, ok := strings.Cut(kv, "="); binDir != "" && ok && process.EnvKeyMatches(key, "PATH") {
 			if !strings.Contains(cur, binDir) {
-				kv = "PATH=" + binDir + string(os.PathListSeparator) + cur
+				kv = key + "=" + binDir + string(os.PathListSeparator) + cur
 			}
 			pathUpdated = true
 		}

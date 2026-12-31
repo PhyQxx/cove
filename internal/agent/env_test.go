@@ -378,3 +378,68 @@ func TestRunEnvironmentResolvesCallerCLI(t *testing.T) {
 		t.Fatal("child environment modified the caller's snapshot")
 	}
 }
+
+func TestRunEnvironmentResolvesCallerCLIWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows caller environment CLI resolution test")
+	}
+	dir := t.TempDir()
+	// Simulate Windows os.Environ() casing ("Path") and npm bin layout where an
+	// extensionless POSIX shim sits beside the real .cmd wrapper.
+	agyExe := filepath.Join(dir, "agy.exe")
+	dshCmd := filepath.Join(dir, "dsh.cmd")
+	opencodePosix := filepath.Join(dir, "opencode")
+	opencodeCmd := filepath.Join(dir, "opencode.cmd")
+	priorityExe := filepath.Join(dir, "dual.exe")
+	priorityCmd := filepath.Join(dir, "dual.cmd")
+	for _, f := range []string{agyExe, dshCmd, opencodePosix, opencodeCmd, priorityExe, priorityCmd} {
+		if err := os.WriteFile(f, []byte("stub"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := RunRequest{
+		Environment: []string{
+			"Path=" + dir,
+			"PATHEXT=.COM;.EXE;.BAT;.CMD",
+		},
+	}
+
+	if got := req.getenv("PATH"); got != dir {
+		t.Fatalf("getenv(PATH) = %q, want %q", got, dir)
+	}
+
+	for name, want := range map[string]string{
+		"agy":      agyExe,
+		"dsh":      dshCmd,
+		"opencode": opencodeCmd,
+		"dual":     priorityExe,
+	} {
+		got, err := req.resolveCLI(name)
+		if err != nil {
+			t.Fatalf("resolveCLI(%q) unexpected error: %v", name, err)
+		}
+		if !strings.EqualFold(got, want) {
+			t.Fatalf("resolveCLI(%q) = %q, want %q", name, got, want)
+		}
+	}
+
+	req.Environment = append(req.Environment, "PathExt=.CMD;.EXE")
+	if got, err := req.resolveCLI("dual"); err != nil || !strings.EqualFold(got, priorityCmd) {
+		t.Fatalf("resolveCLI(dual) with .CMD first = %q, %v, want %q", got, err, priorityCmd)
+	}
+
+	// Verify explicit extension lookup also succeeds.
+	if got, err := req.resolveCLI("dsh.cmd"); err != nil || !strings.EqualFold(got, dshCmd) {
+		t.Fatalf("resolveCLI(dsh.cmd) = %q, %v, want %q", got, err, dshCmd)
+	}
+
+	// Verify extensionless-only POSIX file is not mistakenly executed on Windows.
+	onlyPosix := filepath.Join(dir, "onlyposix")
+	if err := os.WriteFile(onlyPosix, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := req.resolveCLI("onlyposix"); err == nil {
+		t.Fatalf("resolveCLI(onlyposix) unexpectedly returned %q", got)
+	}
+}
