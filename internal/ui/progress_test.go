@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -784,4 +785,94 @@ func TestDispatchWorkersGetUniqueBranches(t *testing.T) {
 	if w1.Branch == "" || w2.Branch == "" || w1.Branch == w2.Branch {
 		t.Fatalf("branches must be unique, got %q and %q", w1.Branch, w2.Branch)
 	}
+}
+
+func TestGroupSendTargetsIdleMemberInParallel(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	alpha, err := mgr.CreateBot(bots.CreateBotInput{Name: "Alpha", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := mgr.CreateBot(bots.CreateBotInput{Name: "Beta", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grp, err := mgr.CreateGroup("星允产品", []string{alpha.ID, beta.ID}, "mention")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	started := map[string]bool{}
+	stepFinish := make(chan struct{})
+	a.Runner = &stubBotRunner{
+		onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			parts := strings.Split(req.ThreadID, "::")
+			target := parts[len(parts)-1]
+			mu.Lock()
+			first := !started[target]
+			started[target] = true
+			mu.Unlock()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if first {
+					emit(agent.Event{Kind: agent.EventToolStart, ToolID: "t-" + target, ToolKind: "command", ToolAction: agent.ToolActionCommand, ToolCommand: "long task", ToolLabel: "Bash"})
+					<-stepFinish
+				}
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		},
+	}
+
+	a.setActivePage("bots")
+	a.openBotGroup(grp.ID)
+
+	// Alpha's turn streams and blocks.
+	a.startBotGroupReply(mgr, grp.ID, alpha, "第一轮推进", "")
+	alphaKey := a.botRunKey(botViewGroup, grp.ID+":"+alpha.ID)
+	frameUntil(t, tt, "alpha turn running", func() bool { return a.isBotRunActive(alphaKey) })
+
+	// A second message addressing the idle Beta must start Beta in parallel —
+	// not queue behind Alpha and not flip the composer into stop mode.
+	st := a.ensureBotsState()
+	st.composerDraft.Set("@Beta 帮我做个测试")
+	a.sendBotGroupPrompt(grp.ID)
+	betaKey := a.botRunKey(botViewGroup, grp.ID+":"+beta.ID)
+
+	mu.Lock()
+	betaStarted := started[beta.ID]
+	mu.Unlock()
+	if !betaStarted {
+		t.Fatalf("Beta turn should start in parallel")
+	}
+	if !a.isBotRunActive(alphaKey) || !a.isBotRunActive(betaKey) {
+		t.Fatalf("expected Alpha and Beta runs to coexist, alpha=%v beta=%v",
+			a.isBotRunActive(alphaKey), a.isBotRunActive(betaKey))
+	}
+	if q := st.queues[a.botRunKey(botViewGroup, grp.ID)]; len(q) != 0 {
+		t.Fatalf("message should dispatch, not queue; queue=%v", q)
+	}
+
+	// Addressing the BUSY member queues the message instead.
+	st.composerDraft.Set("@Alpha 再补一条")
+	a.sendBotGroupPrompt(grp.ID)
+	if q := st.queues[a.botRunKey(botViewGroup, grp.ID)]; len(q) != 1 {
+		t.Fatalf("message to a busy member must queue, queue len=%d", len(q))
+	}
+
+	close(stepFinish)
+	frameUntil(t, tt, "all group runs settle", func() bool {
+		return !a.isBotRunActive(alphaKey) && !a.isBotRunActive(betaKey)
+	})
+	_ = tt
+	_ = mgr
 }
