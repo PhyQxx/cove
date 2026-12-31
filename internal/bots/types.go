@@ -1126,6 +1126,7 @@ type BotWorker struct {
 	Branch       string       `json:"branch"`
 	WorktreePath string       `json:"worktree_path,omitempty"`
 	Title        string       `json:"title"`
+	Task         string       `json:"task,omitempty"`
 	AgentLabel   string       `json:"agent_label"`
 	Status       string       `json:"status"` // "running" | "waiting" | "ready" | "error" | "queued" | "missing"
 	Added        int          `json:"added,omitempty"`

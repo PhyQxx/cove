@@ -208,7 +208,8 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			}
 
 			a.openBotChat(scout.ID, inRes.ChatID)
-			a.dispatchBotWorker(mgr.BotByID(scout.ID), inRes.ChatID, "Fix checkout SameSite cookie drop")
+			const task = "Fix checkout cookie loss and verify that returning shoppers keep their cart."
+			a.dispatchBotWorker(mgr.BotByID(scout.ID), inRes.ChatID, task)
 			grp, err := mgr.CreateGroup("On-call Squad", []string{scout.ID, reviewer.ID}, "mention")
 			if err != nil {
 				t.Fatalf("CreateGroup: %v", err)
@@ -218,6 +219,9 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			a.openBotChat(scout.ID, inRes.ChatID)
 			tt.Frame()
 
+			if _, ok := tt.Find(task); !ok {
+				t.Fatal("full worker assignment missing from dispatch card")
+			}
 			if a.totalBotNeeds() != 1 {
 				t.Fatalf("expected 1 Needs-You item, got %d", a.totalBotNeeds())
 			}

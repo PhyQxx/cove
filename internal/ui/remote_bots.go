@@ -1401,6 +1401,7 @@ type remoteBotSpeakerSnapshot struct {
 }
 
 type remoteBotBodySnapshot struct {
+	workerTask string
 	locale     string
 	bodyText   string
 	tailText   string
@@ -1546,6 +1547,7 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 				if b != nil && m.WorkerRef != "" {
 					for _, wk := range b.Workers {
 						if wk.ID == m.WorkerRef {
+							snap.workerTask = botWorkerTask(wk)
 							snap.workerStat = wk.RepoName + ":" + wk.Branch
 							break
 						}
@@ -1582,16 +1584,19 @@ func (r *remoteWorkspace) renderRemoteBotAssistantTail(pal components.Palette, r
 			if wk.ID == m.WorkerRef {
 				w := wk
 				components.Card(pal).Style(s.Padding(10, 14)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-							ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
-							ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11.5), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+								ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+								ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11.5), s.TextColor(pal.Text), s.SingleLine(true))
+							})
+							components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("rb-wk-step-" + m.ID).OnClick(func() {
+								rb.selectWorker(b.ID, w.ID)
+								r.loadRemoteBotDiff(b.ID, w.ID)
+								bumpSig(rb.rev)
+							})
 						})
-						components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("rb-wk-step-" + m.ID).OnClick(func() {
-							rb.selectWorker(b.ID, w.ID)
-							r.loadRemoteBotDiff(b.ID, w.ID)
-							bumpSig(rb.rev)
-						})
+						renderBotWorkerTask(pal, botWorkerTask(w))
 					})
 				})
 				break

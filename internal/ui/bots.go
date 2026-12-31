@@ -1758,6 +1758,7 @@ type botAssistantBodySnapshot struct {
 	failed       bool
 	questionIDs  string
 	workerRef    string
+	workerTask   string
 	workerStat   string
 	itemRef      string
 	itemResolved string
@@ -1796,6 +1797,7 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
 			if wk.ID == m.WorkerRef {
+				snap.workerTask = botWorkerTask(wk)
 				snap.workerStat = fmt.Sprintf("%s:%s:%s:%d:%d", wk.RepoName, wk.Branch, wk.Status, wk.Added, wk.Removed)
 				break
 			}
@@ -2701,6 +2703,31 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, runKey s
 	})
 }
 
+// Older desktop workers kept a shortened title and sent the assignment as the
+// first user turn. Match the title before using it, since owners can step in.
+func botWorkerTask(w bots.BotWorker) string {
+	if task := strings.TrimSpace(w.Task); task != "" {
+		return task
+	}
+	if strings.HasSuffix(w.Title, "…") {
+		for _, m := range w.Messages {
+			if m.Kind == "user" {
+				if truncateRunes(m.Text, 40) == w.Title {
+					return strings.TrimSpace(m.Text)
+				}
+				break
+			}
+		}
+	}
+	return strings.TrimSpace(w.Title)
+}
+
+func renderBotWorkerTask(pal components.Palette, task string) {
+	if task != "" {
+		ui.Text(task).Selectable().Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text))
+	}
+}
+
 func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string, canRetry bool) {
 	if strings.TrimSpace(tailText) != "" {
 		if m.Failed {
@@ -2739,6 +2766,7 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 							})
 						})
 					})
+					renderBotWorkerTask(pal, botWorkerTask(w))
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 						if w.Status == bots.WorkerStatusMissing {
@@ -4604,6 +4632,7 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 		Branch:       branch,
 		WorktreePath: plannedWTPath,
 		Title:        truncateRunes(prompt, 40),
+		Task:         prompt,
 		AgentLabel:   strings.TrimSpace(b.Provider + " " + b.Model),
 		Status:       "waiting",
 		Summary:      a.t("bots.workerReadySummary"),
