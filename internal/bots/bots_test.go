@@ -2996,3 +2996,37 @@ func TestMultipleCustomMCPConnectorsLifecycle(t *testing.T) {
 		t.Fatalf("expected legacy + new MCP servers both active, got %+v", reloadedMgr.ResolveMCPServers(legacyBot.ID))
 	}
 }
+
+func TestLoadBotClearsLegacyWorkerPlaceholder(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := BotWorker{
+		ID: "legacy", Added: 18, Removed: 3, FilesCount: 2,
+		Messages: []BotMessage{{ID: "wm-init", Text: "Worktree created"}},
+	}
+	measured := legacy
+	measured.ID, measured.StatsKnown = "measured", true
+	other := legacy
+	other.ID, other.Messages = "other", nil
+	if err := store.SaveBot(&Bot{Slug: "scout", Workers: []BotWorker{legacy, measured, other}}); err != nil {
+		t.Fatal(err)
+	}
+	bot, err := store.LoadBot("scout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range bot.Workers {
+		want := [3]int{18, 3, 2}
+		if w.ID == legacy.ID {
+			want = [3]int{}
+			if len(w.Messages) != 1 || w.Messages[0].ID != "wm-init" {
+				t.Fatalf("legacy worker lost its message: %+v", w)
+			}
+		}
+		if got := [3]int{w.Added, w.Removed, w.FilesCount}; got != want {
+			t.Errorf("worker %s: got %v, want %v", w.ID, got, want)
+		}
+	}
+}

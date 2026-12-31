@@ -85,6 +85,7 @@ type Bot struct {
 	Model           string            `json:"model,omitempty"`
 	Effort          string            `json:"effort,omitempty"`
 	ServiceTier     string            `json:"service_tier,omitempty"`
+	CodexAccountID  string            `json:"codex_account_id,omitempty"` // Empty follows the app default Codex account.
 	PermissionMode  string            `json:"permission_mode"`
 	AllowedRepos    []string          `json:"allowed_repos,omitempty"`
 	Abilities       []string          `json:"abilities,omitempty"`
@@ -1123,6 +1124,7 @@ type BotWorker struct {
 	Added        int          `json:"added,omitempty"`
 	Removed      int          `json:"removed,omitempty"`
 	FilesCount   int          `json:"files_count,omitempty"`
+	StatsKnown   bool         `json:"diff_stats_measured,omitempty"`
 	Summary      string       `json:"summary,omitempty"`
 	Messages     []BotMessage `json:"messages,omitempty"`
 	UpdatedAt    time.Time    `json:"updated_at"`

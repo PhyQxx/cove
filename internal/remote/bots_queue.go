@@ -246,6 +246,7 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 		MCPServers:             mcpServers,
 		Environment:            h.mgr.ControlEnv(b.ID, chatID, nil),
 	}
+	h.applyBotCodexHome(b, &req)
 	botID := b.ID
 	runKey := "chat:" + botID + ":" + chatID
 	h.streamRemoteBotTurnWithDrain(
@@ -350,6 +351,7 @@ func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotM
 		MCPServers:   mcpServers,
 		Environment:  h.mgr.ControlEnv(b.ID, wk.ChatID, nil),
 	}
+	h.applyBotCodexHome(b, &req)
 	botID := b.ID
 	wtPath := wk.WorktreePath
 	h.streamRemoteBotTurnWithDrain(
@@ -459,6 +461,7 @@ func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 			MCPServers:   mcpServers,
 			Environment:  h.mgr.ControlEnv(b.ID, "", nil),
 		}
+		h.applyBotCodexHome(b, &req)
 		h.streamRemoteBotTurnWithDrain(
 			"grp:"+groupID+":"+b.ID,
 			req,

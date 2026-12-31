@@ -302,7 +302,7 @@ func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
 			}
 			code := auth.CreatePairingCode(5 * time.Minute)
 			srv := remote.NewServer(eng, auth)
-			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			srv.SetBots(mgr, fakeRemoteBotRunner{}, "")
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
 			// Close app before ts so SSE streams disconnect before httptest.Server.Close waits.

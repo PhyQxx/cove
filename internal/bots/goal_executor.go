@@ -21,7 +21,9 @@ func SupportsGoals(provider string) bool {
 
 // Goal runs never inherit a bot's normal tool grants, control API, MCP servers
 // or checkout. The owner reviews proposals outside the model turn.
-func NewGoalExecutor(runner agent.Runner) AgentExecutor {
+// codexHomeForBot optionally resolves a bot's Codex account CODEX_HOME so goal
+// runs land on the same account as its chat turns; nil keeps the default home.
+func NewGoalExecutor(runner agent.Runner, codexHomeForBot func(*Bot) string) AgentExecutor {
 	return func(ctx context.Context, b *Bot, prompt, _ string) (string, error) {
 		if runner == nil || !SupportsGoals(b.Provider) {
 			return "", errors.New("unsupported goal provider")
@@ -38,6 +40,15 @@ func NewGoalExecutor(runner agent.Runner) AgentExecutor {
 		}
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(b.Provider)), "codex") {
 			req.Provider, req.Mode = agent.ProviderCodex, agent.ModeCodexReadOnly
+			if codexHomeForBot != nil {
+				if home := strings.TrimSpace(codexHomeForBot(b)); home != "" {
+					base := req.Environment
+					if base == nil {
+						base = os.Environ()
+					}
+					req.Environment = agent.WithEnvVar(base, "CODEX_HOME", home)
+				}
+			}
 		}
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()

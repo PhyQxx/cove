@@ -134,12 +134,14 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 			log.Printf("bots: no registered bots in %s", botsDir)
 		}
 		if runner != nil {
-			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
-			botsMgr.SetMemoryExecutor(newResidentMemoryExecutor(runner))
-			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner))
+			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr, opts.PrefsPath))
+			botsMgr.SetMemoryExecutor(newResidentMemoryExecutor(runner, opts.PrefsPath))
+			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner, func(b *bots.Bot) string {
+				return botCodexHomeForPrefs(opts.PrefsPath, b)
+			}))
 		}
 		_, _ = botsMgr.StartControlServer()
-		hub = newBotsHub(botsMgr, runner)
+		hub = newBotsHub(botsMgr, runner, opts.PrefsPath)
 	} else {
 		log.Printf("bots runtime unavailable: %v", bmErr)
 	}
@@ -906,9 +908,39 @@ func parseResidentBotProvider(raw string) agent.Provider {
 	}
 }
 
+// botCodexHomeForPrefs resolves a bot's Codex account CODEX_HOME from the
+// saved preferences on disk (falling back to the app default account). Prefs
+// are loaded per call to avoid racing the desktop app's in-memory state.
+func botCodexHomeForPrefs(prefsPath string, bot *bots.Bot) string {
+	if bot == nil || strings.TrimSpace(prefsPath) == "" {
+		return ""
+	}
+	prefs, err := config.Load(prefsPath)
+	if err != nil {
+		return ""
+	}
+	return agent.CodexHomeForAccount(&prefs, bot.CodexAccountID)
+}
+
+// applyBotCodexHome injects the CODEX_HOME of the bot's bound Codex account
+// (falling back to the app default account) into req.Environment, mirroring the
+// desktop runner so serve-hosted bot turns use the same isolated login.
+func applyBotCodexHome(prefsPath string, bot *bots.Bot, req *agent.RunRequest) {
+	if req == nil || req.Provider != agent.ProviderCodex {
+		return
+	}
+	if dir := botCodexHomeForPrefs(prefsPath, bot); dir != "" {
+		base := req.Environment
+		if base == nil {
+			base = os.Environ()
+		}
+		req.Environment = agent.WithEnvVar(base, "CODEX_HOME", dir)
+	}
+}
+
 // newResidentBotExecutor bridges bots.Manager automations, look-around checks,
 // and live inbound connectors (Webhook / Telegram / Feishu) to the local CLI runner.
-func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentExecutor {
+func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager, prefsPath string) bots.AgentExecutor {
 	return func(ctx context.Context, bot *bots.Bot, prompt, workDir string) (string, error) {
 		if runner == nil || bot == nil {
 			return "", errors.New("agent runner unavailable")
@@ -964,7 +996,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		normMode := agent.NormalizePermissionMode(prov, mode)
-		handle, err := runner.Start(ctx, agent.RunRequest{
+		req := agent.RunRequest{
 			Provider:     prov,
 			WorktreePath: workDir,
 			Prompt:       sb.String(),
@@ -975,7 +1007,9 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			ThreadID:     "bot-resident-" + bot.ID,
 			MCPServers:   mcpServers,
 			Environment:  ctrlEnv,
-		}, func(ev agent.Event) {
+		}
+		applyBotCodexHome(prefsPath, bot, &req)
+		handle, err := runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
 			switch ev.Kind {
@@ -1056,7 +1090,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 
 // newResidentMemoryExecutor runs pure-text, ephemeral, tool-free background memory
 // distillation and tidy-up turns without attaching MCP servers or CLI boilerplate.
-func newResidentMemoryExecutor(runner agent.Runner) bots.AgentExecutor {
+func newResidentMemoryExecutor(runner agent.Runner, prefsPath string) bots.AgentExecutor {
 	return func(ctx context.Context, bot *bots.Bot, prompt, workDir string) (string, error) {
 		if runner == nil || bot == nil {
 			return "", errors.New("agent runner unavailable")
@@ -1068,7 +1102,7 @@ func newResidentMemoryExecutor(runner agent.Runner) bots.AgentExecutor {
 		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
-		handle, err := runner.Start(ctx, agent.RunRequest{
+		req := agent.RunRequest{
 			Provider:     prov,
 			WorktreePath: workDir,
 			Prompt:       prompt,
@@ -1079,7 +1113,9 @@ func newResidentMemoryExecutor(runner agent.Runner) bots.AgentExecutor {
 			ThreadID:     "bot-memory-" + bot.ID,
 			Ephemeral:    true,
 			NoTools:      true,
-		}, func(ev agent.Event) {
+		}
+		applyBotCodexHome(prefsPath, bot, &req)
+		handle, err := runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
 			switch ev.Kind {

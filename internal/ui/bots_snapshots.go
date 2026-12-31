@@ -102,6 +102,8 @@ type botChatToolbarKey struct {
 	modelActive    bool
 	permissionMode string
 	permActive     bool
+	codexAccountID string
+	acctActive     bool
 	editing        bool
 }
 
@@ -414,6 +416,8 @@ func (a *App) snapshotBotChatToolbar(mgr *bots.Manager, botID, locale string) bo
 	key.modelActive = a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "bot" && a.ModelPicker.BotID == curBot.ID
 	key.permissionMode = curBot.PermissionMode
 	key.permActive = st.permPickerOpen && !st.permPickerForSettings && st.permPickerBotID == curBot.ID
+	key.codexAccountID = a.effectiveBotCodexAccountID(curBot)
+	key.acctActive = st.acctPickerOpen && !st.acctPickerForInspector && st.acctPickerBotID == curBot.ID
 	key.editing = st.edit != nil
 	return key
 }

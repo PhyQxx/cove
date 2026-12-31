@@ -1094,6 +1094,56 @@ func (m *Manager) SetAgentAndModel(botID, provider, model, effort, serviceTier s
 	return err
 }
 
+// SetCodexAccount binds a Codex account profile (config.CodexAccount ID) to a bot.
+// An empty accountID restores "follow the app default Codex account". Because CLI
+// rollout sessions live inside the CODEX_HOME that created them, switching the
+// account clears existing CLI session IDs so the next turn starts cleanly.
+func (m *Manager) SetCodexAccount(botID, accountID string) error {
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.endEdit()
+		return errors.New("bot not found")
+	}
+	accountID = strings.TrimSpace(accountID)
+	if bot.CodexAccountID == accountID {
+		m.endEdit()
+		return nil
+	}
+	bot.CodexAccountID = accountID
+	for i := range bot.Chats {
+		bot.Chats[i].SessionID = ""
+	}
+	for i := range bot.Workers {
+		bot.Workers[i].SessionID = ""
+	}
+	err := m.store.SaveBot(bot)
+	m.endEdit()
+	if err == nil {
+		m.notifyChange()
+	}
+	return err
+}
+
+// ClearCodexAccountRefs drops Codex account bindings matching accountID from all
+// bots, called when the account is removed from the app's Codex account list.
+func (m *Manager) ClearCodexAccountRefs(accountID string) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return
+	}
+	for _, bot := range m.Bots() {
+		if bot.CodexAccountID != accountID {
+			continue
+		}
+		if err := m.SetCodexAccount(bot.ID, ""); err != nil {
+			continue
+		}
+	}
+}
+
 // SetDistillModel updates the optional provider and model used for background
 // memory distillation. Passing empty provider and model restores "follow bot model".
 func (m *Manager) SetDistillModel(botID, provider, model string) error {
@@ -3379,30 +3429,35 @@ func (m *Manager) UpdateWorkerStatus(botID, workerID, status string, added, remo
 		m.endEdit()
 		return errors.New("bot not found")
 	}
-	found := false
-	for wi := range bot.Workers {
-		if bot.Workers[wi].ID == workerID {
-			if strings.TrimSpace(status) != "" {
-				bot.Workers[wi].Status = strings.TrimSpace(status)
-			}
-			bot.Workers[wi].Added = added
-			bot.Workers[wi].Removed = removed
-			bot.Workers[wi].FilesCount = filesCount
-			bot.Workers[wi].UpdatedAt = time.Now().UTC()
-			found = true
-			break
+	for i := range bot.Workers {
+		w := &bot.Workers[i]
+		if w.ID != workerID {
+			continue
 		}
-	}
-	if !found {
+		if status == "" && (w.Status == "superseded" ||
+			(w.StatsKnown && w.Added == added && w.Removed == removed && w.FilesCount == filesCount)) {
+			m.endEdit()
+			return nil
+		}
+		before := *w
+		if strings.TrimSpace(status) != "" {
+			w.Status = status
+			w.UpdatedAt = time.Now().UTC()
+		}
+		w.Added, w.Removed, w.FilesCount = added, removed, filesCount
+		w.StatsKnown = true
+		err := m.store.SaveBotWorkers(bot)
+		if err != nil {
+			*w = before
+		}
 		m.endEdit()
-		return errors.New("worker not found")
+		if err == nil {
+			m.notifyChange()
+		}
+		return err
 	}
-	err := m.store.SaveBot(bot)
 	m.endEdit()
-	if err == nil {
-		m.notifyChange()
-	}
-	return err
+	return errors.New("worker not found")
 }
 
 // AppendGroupMessage appends a message to a BotGroup and persists registry.json.

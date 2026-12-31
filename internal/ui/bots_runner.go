@@ -26,9 +26,11 @@ type botRunEntry struct {
 // botRunActivity snapshots what a live bot run is doing right now for sidebar
 // rows and work-log headers. Runtime-only state; never persisted.
 type botRunActivity struct {
-	startedAt time.Time
-	label     string
-	at        time.Time // last tool event time, for freshness indicators
+	done, total int
+	title       string
+	startedAt   time.Time
+	label       string
+	at          time.Time // last tool event time, for freshness indicators
 }
 
 type botActiveRuns struct {
@@ -99,6 +101,9 @@ func isSafeBotCLICommand(ev agent.Event) bool {
 }
 
 func (r *botActiveRuns) set(key string, cancel context.CancelFunc) uint64 {
+	return r.setTask(key, cancel, "")
+}
+func (r *botActiveRuns) setTask(key string, cancel context.CancelFunc, title string) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cancels == nil {
@@ -114,7 +119,7 @@ func (r *botActiveRuns) set(key string, cancel context.CancelFunc) uint64 {
 	if r.activity == nil {
 		r.activity = make(map[string]botRunActivity)
 	}
-	r.activity[key] = botRunActivity{startedAt: startedAt, at: startedAt}
+	r.activity[key] = botRunActivity{title: title, startedAt: startedAt, at: startedAt}
 	return id
 }
 
@@ -132,6 +137,22 @@ func (r *botActiveRuns) setActivity(key, label string) {
 	}
 	act.label = label
 	act.at = time.Now()
+	r.activity[key] = act
+}
+
+func (r *botActiveRuns) setPlan(key string, runID uint64, steps []agent.PlanStep) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cancels[key].id != runID {
+		return
+	}
+	act := r.activity[key]
+	act.done, act.total = 0, len(steps)
+	for _, step := range steps {
+		if step.Status == "done" {
+			act.done++
+		}
+	}
 	r.activity[key] = act
 }
 
@@ -545,17 +566,18 @@ func botRunActivityLabel(ev agent.Event) string {
 }
 
 func (a *App) runBotStream(
-	runKey, msgID, permMode string,
+	runKey, msgID, permMode, taskTitle string,
 	req agent.RunRequest,
+	codexAccountID string,
 	prepare func(ctx context.Context, req *agent.RunRequest),
 	onSession func(string),
 	followUp func(sessionID, answer string),
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
-	onDrain func(),
+	onExit, onDrain func(),
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 	st := a.ensureBotsState()
-	runID := st.runs.set(runKey, cancel)
+	runID := st.runs.setTask(runKey, cancel, taskTitle)
 	questions := &botQuestions{}
 	// Locale reads register MyGo dependencies, so capture it before leaving the UI thread.
 	locale := a.lang()
@@ -578,7 +600,11 @@ func (a *App) runBotStream(
 				defer cancel()
 				defer a.markBots()
 				// Release this slot and dispatch its queued answer or next queued prompt in one UI callback.
-				if !st.runs.clear(runKey, runID, ctx) || !ok {
+				cleared := st.runs.clear(runKey, runID, ctx)
+				if onExit != nil && !st.runs.isRunning(runKey) {
+					onExit()
+				}
+				if !cleared || !ok {
 					delete(st.questions, msgID)
 					return
 				}
@@ -636,7 +662,7 @@ func (a *App) runBotStream(
 		}
 		handleReady := make(chan struct{})
 		a.applyAntigravityAuth(&req)
-		a.applyCodexAccount(&req, a.DefaultCodexAccount)
+		a.applyCodexAccount(&req, codexAccountID)
 
 		handle, startErr := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			textMu.Lock()
@@ -644,6 +670,9 @@ func (a *App) runBotStream(
 			// Track what the run is doing right now for sidebar rows and headers.
 			st.runs.setActivity(runKey, botRunActivityLabel(ev))
 			switch ev.Kind {
+			case agent.EventPlan:
+				st.runs.setPlan(runKey, runID, ev.PlanSteps)
+				a.postOnUI(a.markBots)
 			case agent.EventQuestions:
 				if ev.QuestionRequest != nil && len(ev.Questions) == 0 {
 					ev.QuestionRequest.Reply(nil)
@@ -1010,8 +1039,9 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey, msgID, b.PermissionMode,
+		runKey, msgID, b.PermissionMode, userText,
 		req,
+		a.effectiveBotCodexAccountID(b),
 		func(ctx context.Context, r *agent.RunRequest) {
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
@@ -1040,6 +1070,7 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateChatMessage(botID, chatID, msgID, mutate, persist)
 		},
+		nil,
 		func() { a.drainBotChatQueue(botID, chatID) },
 	)
 }
@@ -1121,8 +1152,9 @@ func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText 
 	wkChatID := wk.ChatID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey, msgID, b.PermissionMode,
+		runKey, msgID, b.PermissionMode, userText,
 		req,
+		a.effectiveBotCodexAccountID(b),
 		func(ctx context.Context, r *agent.RunRequest) {
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
@@ -1143,6 +1175,9 @@ func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText 
 		},
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateWorkerMessage(botID, workerID, msgID, mutate, persist)
+		},
+		func() {
+			a.loadBotWorkerDiffsAsync(b, *wk, a.ensureBotsState().diffWorkerID == wk.ID)
 		},
 		func() { a.drainBotWorkerQueue(botID, workerID) },
 	)
@@ -1218,8 +1253,9 @@ func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID strin
 	runKey := a.botRunKey(botViewGroup, groupID+":"+botID)
 	msgID := msg.ID
 	a.runBotStream(
-		runKey, msgID, b.PermissionMode,
+		runKey, msgID, b.PermissionMode, userText,
 		req,
+		a.effectiveBotCodexAccountID(b),
 		func(ctx context.Context, r *agent.RunRequest) {
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
@@ -1240,6 +1276,7 @@ func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID strin
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateGroupMessage(groupID, msgID, mutate, persist)
 		},
+		nil,
 		func() { a.drainBotGroupQueue(groupID) },
 	)
 }
@@ -1283,7 +1320,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		a.applyAntigravityAuth(&req)
-		a.applyCodexAccount(&req, a.DefaultCodexAccount)
+		a.applyCodexAccount(&req, a.effectiveBotCodexAccountID(b))
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
@@ -1395,7 +1432,7 @@ func (a *App) newDesktopMemoryExecutor() bots.AgentExecutor {
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		a.applyAntigravityAuth(&req)
-		a.applyCodexAccount(&req, a.DefaultCodexAccount)
+		a.applyCodexAccount(&req, a.effectiveBotCodexAccountID(b))
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
@@ -1807,32 +1844,44 @@ func (a *App) pushBotWorkerPRAsync(b *bots.Bot, wk bots.BotWorker, draft bool) {
 	}()
 }
 
-// refreshBotWorkerDiffsAsync loads real git.StatusAndDiffs for wk.WorktreePath off the UI thread.
+// refreshBotWorkerDiffsAsync selects a worker's changes in the inspector.
 func (a *App) refreshBotWorkerDiffsAsync(b *bots.Bot, wk bots.BotWorker) {
+	a.loadBotWorkerDiffsAsync(b, wk, true)
+}
+
+func (a *App) loadBotWorkerDiffsAsync(b *bots.Bot, wk bots.BotWorker, show bool) {
 	st := a.ensureBotsState()
-	st.diffWorkerID = wk.ID
-	wtPath := expandHome(wk.WorktreePath)
-	if strings.TrimSpace(wtPath) == "" {
-		st.diffFiles = nil
-		st.diffLoading = false
+	if show {
+		if st.diffWorkerID != wk.ID {
+			st.diffFiles = nil
+			st.diffSelected = 0
+		}
+		st.diffWorkerID = wk.ID
+		st.diffLoading = true
 		a.markBots()
-		return
 	}
-	if _, err := os.Stat(wtPath); err != nil {
-		st.diffFiles = nil
-		st.diffLoading = false
-		a.markBots()
-		return
+	if st.diffRequests == nil {
+		st.diffRequests = make(map[string]chan struct{})
 	}
-	st.diffLoading = true
-	a.markBots()
+	previous := st.diffRequests[wk.ID]
+	done := make(chan struct{})
+	st.diffRequests[wk.ID] = done
+	mgr := a.ensureBotsManager()
 
 	go func() {
+		defer close(done)
+		// Persist concurrent refreshes for the same worker in request order.
+		if previous != nil {
+			<-previous
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		changes, err := git.StatusAndDiffs(ctx, wtPath, "")
 		var files []*DiffFile
-		if err == nil {
+		var added, removed int
+		var err error
+		if path := expandHome(wk.WorktreePath); strings.TrimSpace(path) != "" {
+			var changes []git.FileChange
+			changes, err = git.StatusAndDiffs(ctx, path, "")
 			for _, fc := range changes {
 				name := fc.Name
 				if name == "" {
@@ -1840,16 +1889,24 @@ func (a *App) refreshBotWorkerDiffsAsync(b *bots.Bot, wk bots.BotWorker) {
 				}
 				df := newDiffFile(name, fc.Path, fc.ChangeKind, fc.OldContent, fc.NewContent)
 				files = append(files, df)
+				added += df.Added
+				removed += df.Deleted
 			}
 		}
+		if err == nil && ctx.Err() == nil && mgr != nil {
+			_ = mgr.UpdateWorkerStatus(b.ID, wk.ID, "", added, removed, len(files))
+		}
 		a.postOnUI(func() {
-			if st.diffWorkerID != wk.ID {
+			if st.diffRequests[wk.ID] != done {
 				return
 			}
-			st.diffFiles = files
-			st.diffLoading = false
-			if st.diffSelected >= len(files) {
-				st.diffSelected = 0
+			delete(st.diffRequests, wk.ID)
+			if st.diffWorkerID == wk.ID {
+				st.diffFiles = files
+				st.diffLoading = false
+				if st.diffSelected >= len(files) {
+					st.diffSelected = 0
+				}
 			}
 			a.markBots()
 		})

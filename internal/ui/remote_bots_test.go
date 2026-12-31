@@ -125,7 +125,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			}
 			code := auth.CreatePairingCode(5 * time.Minute)
 			srv := remote.NewServer(eng, auth)
-			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			srv.SetBots(mgr, fakeRemoteBotRunner{}, "")
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
 			defer app.Close()
@@ -1181,7 +1181,7 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 			}
 			code := auth.CreatePairingCode(5 * time.Minute)
 			srv := remote.NewServer(eng, auth)
-			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			srv.SetBots(mgr, fakeRemoteBotRunner{}, "")
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
 			defer app.Close()
@@ -1283,7 +1283,7 @@ func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := remote.NewServer(eng, auth)
-	srv.SetBots(mgr, runner)
+	srv.SetBots(mgr, runner, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 	defer app.Close()
@@ -1395,7 +1395,7 @@ func TestRemoteBotsTitleBarInsets(t *testing.T) {
 			}
 			code := auth.CreatePairingCode(5 * time.Minute)
 			srv := remote.NewServer(eng, auth)
-			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			srv.SetBots(mgr, fakeRemoteBotRunner{}, "")
 			ts := httptest.NewServer(srv)
 			defer ts.Close()
 			// Close app before httptest.Server so SSE streams disconnect cleanly.
@@ -1493,7 +1493,7 @@ func TestRemoteBotComposerDraftIsolatedAcrossViews(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := remote.NewServer(eng, auth)
-	srv.SetBots(mgr, fakeRemoteBotRunner{})
+	srv.SetBots(mgr, fakeRemoteBotRunner{}, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 	defer app.Close()

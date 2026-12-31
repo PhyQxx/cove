@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"cove/internal/config"
 )
 
 // CodexAuthInfo summarizes offline credential and identity metadata for a
@@ -60,6 +62,27 @@ func ResolveCodexHome(codexHome string) string {
 		return dir
 	}
 	return DefaultCodexHome()
+}
+
+// CodexHomeForAccount resolves a Codex account ID against saved preferences,
+// returning the expanded CODEX_HOME directory for that account ("" = default
+// home). An empty accountID follows prefs.DefaultCodexAccount. Callers that
+// hold live UI state should prefer their own resolution; this helper is for
+// background executors that only have a prefs file path (engine, serve hub).
+func CodexHomeForAccount(prefs *config.Preferences, accountID string) string {
+	if prefs == nil {
+		return ""
+	}
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		accountID = strings.TrimSpace(prefs.DefaultCodexAccount)
+	}
+	for _, acc := range prefs.CodexAccounts {
+		if acc.ID == accountID {
+			return ExpandCodexHome(acc.CodexHome)
+		}
+	}
+	return ""
 }
 
 // ProbeCodexAuth inspects auth.json inside codexHome (or DefaultCodexHome when

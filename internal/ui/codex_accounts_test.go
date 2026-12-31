@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/config"
 )
 
@@ -96,6 +97,133 @@ func envValue(env []string, key string) string {
 		}
 	}
 	return ""
+}
+
+func TestCodexAccountBotsBindingResolutionAndRemoval(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.PrefsPath = prefsPath
+	app.ShowOnboarding = false
+
+	workHome := filepath.Join(t.TempDir(), "codex-ws")
+	personalHome := filepath.Join(t.TempDir(), "codex-personal")
+	app.CodexAccounts = []config.CodexAccount{
+		{ID: "codex-ws", Name: "ws", CodexHome: workHome},
+		{ID: "codex-personal", Name: "Personal", CodexHome: personalHome},
+	}
+	app.DefaultCodexAccount = "codex-ws"
+
+	mgr := app.ensureBotsManager()
+	if mgr == nil {
+		t.Fatal("ensureBotsManager returned nil")
+	}
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "StarBot", Provider: "codex", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+
+	// Unbound bot follows the app default account.
+	if got := app.effectiveBotCodexAccountID(bot); got != "codex-ws" {
+		t.Fatalf("unbound bot account = %q, want codex-ws", got)
+	}
+	req := agent.RunRequest{Provider: agent.ProviderCodex}
+	app.applyCodexAccount(&req, app.effectiveBotCodexAccountID(bot))
+	if got := envValue(req.Environment, "CODEX_HOME"); got != workHome {
+		t.Fatalf("unbound bot CODEX_HOME = %q, want %q", got, workHome)
+	}
+
+	// Explicit binding wins; unknown IDs fall back to the default account.
+	if err := mgr.SetCodexAccount(bot.ID, "codex-personal"); err != nil {
+		t.Fatalf("SetCodexAccount: %v", err)
+	}
+	if got := app.effectiveBotCodexAccountID(bot); got != "codex-personal" {
+		t.Fatalf("bound bot account = %q, want codex-personal", got)
+	}
+	if err := mgr.SetCodexAccount(bot.ID, "codex-gone"); err != nil {
+		t.Fatalf("SetCodexAccount(stale): %v", err)
+	}
+	if got := app.effectiveBotCodexAccountID(bot); got != "codex-ws" {
+		t.Fatalf("stale-bound bot account = %q, want default codex-ws", got)
+	}
+
+	// Removing an account clears bot bindings that reference it.
+	if err := mgr.SetCodexAccount(bot.ID, "codex-personal"); err != nil {
+		t.Fatalf("SetCodexAccount(rebind): %v", err)
+	}
+	app.RemoveCodexAccount("codex-personal")
+	if got := mgr.BotByID(bot.ID).CodexAccountID; got != "" {
+		t.Fatalf("bot CodexAccountID after RemoveCodexAccount = %q, want empty", got)
+	}
+	if len(app.CodexAccounts) != 1 {
+		t.Fatalf("remaining accounts = %d, want 1", len(app.CodexAccounts))
+	}
+}
+
+func TestCodexAccountBotChatPickerUI(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, "en")
+			defer app.Close()
+			app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+			app.ShowOnboarding = false
+			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+				agent.ProviderCodex: {Provider: agent.ProviderCodex, Installed: true, Path: "/usr/local/bin/codex"},
+			}
+			app.EnabledAgents[ProviderCodex] = true
+
+			workHome := filepath.Join(t.TempDir(), "codex-ws")
+			if err := os.MkdirAll(workHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			app.CodexAccounts = []config.CodexAccount{
+				{ID: "codex-ws", Name: "ws", CodexHome: workHome},
+			}
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "StarBot", Provider: "codex", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.InitBotsManager(mgr)
+			app.openBotChat(bot.ID, bot.Chats[0].ID)
+			app.setActivePage("bots")
+			tester.Frame()
+
+			// The composer chip shows the effective account (default label when unbound).
+			if err := tester.Click(app.t("settings.agents.codexAccountDefaultShort") + " ▾"); err != nil {
+				t.Fatalf("click codex account chip: %v", err)
+			}
+			tester.Frame()
+			st := app.ensureBotsState()
+			if !st.acctPickerOpen || st.acctPickerBotID != bot.ID {
+				t.Fatalf("expected account picker open for bot, got %+v", st.acctPickerOpen)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" && !tc.dark {
+				savePNG(t, filepath.Join(dir, "codex-accounts-bot-picker-light.png"), tester.Image())
+			}
+
+			if err := tester.Click("ws"); err != nil {
+				t.Fatalf("click account row ws: %v", err)
+			}
+			tester.Frame()
+			if got := mgr.BotByID(bot.ID).CodexAccountID; got != "codex-ws" {
+				t.Fatalf("bot CodexAccountID after pick = %q, want codex-ws", got)
+			}
+			if st.acctPickerOpen {
+				t.Fatal("expected account picker closed after pick")
+			}
+		})
+	}
 }
 
 func TestCodexAccountsSettingsAndChatSwitcherUI(t *testing.T) {

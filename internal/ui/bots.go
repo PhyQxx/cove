@@ -17,6 +17,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/chatquote"
 	"cove/internal/components"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
 
@@ -70,31 +71,39 @@ type botsUIState struct {
 	claimedWorkers map[string]bool
 
 	// Navigation & selection state inside Bots view.
-	viewKind    botViewKind
-	activeBotID string
-	activeChat  string
-	activeWkID  string
-	activeGrpID string
+	boardExpanded map[string]bool
+	boardDecision map[string]*ui.Signal[string]
+	boardScope    string
+	boardID       string
+	viewKind      botViewKind
+	activeBotID   string
+	activeChat    string
+	activeWkID    string
+	activeGrpID   string
 
 	// Sidebar & Inspector controls.
-	collapsed             *ui.Signal[bool]
-	searchQuery           *ui.Signal[string]
-	filterSeg             *ui.Signal[int] // 0 All, 1 Needs you, 2 Running
-	newMenuOpen           bool
-	newMenuAnchor         ui.Rect
-	ctxMenuKind           string // "bot" or "group"
-	ctxMenuID             string
-	ctxMenuAnchor         ui.Rect
-	permPickerOpen        bool
-	permPickerForSettings bool
-	permPickerBotID       string
-	permPickerAnchor      ui.Rect
-	editorOpen            *ui.Signal[bool]
-	editor                botEditor
-	inspectorOpen         bool
-	inspectorTab          *ui.Signal[int]
-	memoryFileTab         *ui.Signal[int]
-	showClosed            bool
+	collapsed              *ui.Signal[bool]
+	searchQuery            *ui.Signal[string]
+	filterSeg              *ui.Signal[int] // 0 All, 1 Needs you, 2 Running
+	newMenuOpen            bool
+	newMenuAnchor          ui.Rect
+	ctxMenuKind            string // "bot" or "group"
+	ctxMenuID              string
+	ctxMenuAnchor          ui.Rect
+	permPickerOpen         bool
+	permPickerForSettings  bool
+	permPickerBotID        string
+	permPickerAnchor       ui.Rect
+	acctPickerOpen         bool
+	acctPickerBotID        string
+	acctPickerAnchor       ui.Rect
+	acctPickerForInspector bool
+	editorOpen             *ui.Signal[bool]
+	editor                 botEditor
+	inspectorOpen          bool
+	inspectorTab           *ui.Signal[int]
+	memoryFileTab          *ui.Signal[int]
+	showClosed             bool
 
 	// Retained draft signals so inputs never lose focus across rebuilds.
 	composerDraft    *ui.Signal[string]
@@ -126,6 +135,7 @@ type botsUIState struct {
 	diffSelected int
 	diffLayout   *ui.Signal[int] // 0 Unified, 1 Split
 	diffLoading  bool
+	diffRequests map[string]chan struct{}
 
 	// Per-transcript persistent ScrollState and snap-to-bottom flags so streaming
 	// chunks never reset scroll position back to the top.
@@ -360,7 +370,19 @@ func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 	}
 	mgr.SetExecutor(a.newDesktopBotExecutor())
 	mgr.SetMemoryExecutor(a.newDesktopMemoryExecutor())
-	mgr.SetGoalExecutor(bots.NewGoalExecutor(a.Runner))
+	// Goal runs resolve the bot's Codex account from the prefs file on disk so
+	// scheduler goroutines never race the UI's in-memory account list.
+	prefsPath := a.PrefsPath
+	mgr.SetGoalExecutor(bots.NewGoalExecutor(a.Runner, func(b *bots.Bot) string {
+		if b == nil || prefsPath == "" {
+			return ""
+		}
+		prefs, err := config.Load(prefsPath)
+		if err != nil {
+			return ""
+		}
+		return agent.CodexHomeForAccount(&prefs, b.CodexAccountID)
+	}))
 	if mgr.ControlURL() == "" {
 		_, _ = mgr.StartControlServer()
 	}
@@ -665,6 +687,7 @@ func (a *App) botsDotTone() string {
 
 func (a *App) openBotChat(botID, chatID string) {
 	st := a.ensureBotsState()
+	st.boardScope, st.boardID = "", ""
 	st.captureComposerDraftKey()
 	st.viewKind = botViewChat
 	st.activeBotID = botID
@@ -691,6 +714,7 @@ func (a *App) openBotChat(botID, chatID string) {
 
 func (a *App) openBotWorker(botID, workerID string) {
 	st := a.ensureBotsState()
+	st.boardScope, st.boardID = "", ""
 	st.captureComposerDraftKey()
 	st.viewKind = botViewWorker
 	st.activeBotID = botID
@@ -702,10 +726,21 @@ func (a *App) openBotWorker(botID, workerID string) {
 	} else {
 		a.markBots()
 	}
+	if mgr := a.ensureBotsManager(); mgr != nil {
+		if b := mgr.BotByID(botID); b != nil {
+			for _, wk := range b.Workers {
+				if wk.ID == workerID {
+					a.refreshBotWorkerDiffsAsync(b, wk)
+					break
+				}
+			}
+		}
+	}
 }
 
 func (a *App) openBotGroup(groupID string) {
 	st := a.ensureBotsState()
+	st.boardScope, st.boardID = "", ""
 	st.captureComposerDraftKey()
 	st.viewKind = botViewGroup
 	st.activeGrpID = groupID
@@ -969,6 +1004,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 						s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
 						s.TextColor(pal.Text), s.SingleLine(true),
 					)
+					a.boardButton(pal, "global", "")
 					var newBtn ui.Element
 					newBtn = components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("bots-new-menu-btn").OnClick(func() {
 						if b := newBtn.Bounds(); b.W > 0 {
@@ -1107,7 +1143,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					})
 				}, func() *bots.Bot {
 					a.sig.botsRev.Get()
-					if st.viewKind == botViewGroup || !st.inspectorOpen {
+					if st.boardScope != "" || st.viewKind == botViewGroup || !st.inspectorOpen {
 						return nil
 					}
 					return a.activeBot()
@@ -1511,6 +1547,9 @@ func (a *App) requestBotScrollBottom(key string) {
 
 func (a *App) botsCenterStageKey(mgr *bots.Manager) string {
 	st := a.ensureBotsState()
+	if mgr != nil && st.boardScope != "" {
+		return "board:" + st.boardScope + ":" + st.boardID
+	}
 	if mgr == nil || (len(mgr.Bots()) == 0 && len(mgr.Groups()) == 0) {
 		return "empty"
 	}
@@ -1839,6 +1878,10 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 
 func (a *App) renderBotsCenterStage(pal components.Palette, mgr *bots.Manager) {
 	st := a.ensureBotsState()
+	if mgr != nil && st.boardScope != "" {
+		a.renderBotsTaskBoard(pal, mgr)
+		return
+	}
 	if mgr == nil || (len(mgr.Bots()) == 0 && len(mgr.Groups()) == 0) {
 		a.renderBotsEmptyHero(pal)
 		return
@@ -1963,6 +2006,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 				}
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+				a.boardButton(pal, "bot", botID)
 				botProv := Provider(parseBotProvider(curBot.Provider))
 				modelMeta := a.botAgentModelDisplay(botProv, curBot.Model, curBot.Effort)
 				var agentBtn ui.Element
@@ -2209,7 +2253,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							if curBot == nil {
 								return
 							}
-							// Left controls: Agent/Model picker + Permission mode + Attach + Worker/Schedule icon actions
+							// Left controls: Agent/Model picker + Codex account + Permission mode + Attach + Worker/Schedule icon actions
 							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Wrap(true), s.MinWidth(0), s.Grow(1)).Children(func() {
 								botProv := Provider(parseBotProvider(curBot.Provider))
 								modelLbl := a.composerModelLabel(botProv, curBot.Model, curBot.Effort, false)
@@ -2225,6 +2269,21 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 											a.openBotModelPicker("bot", curBot.ID, botProv, anchor)
 										})
 								})
+
+								if botProv == ProviderCodex && len(a.CodexAccounts) > 0 {
+									acctWrap := ui.Box().Key("bots-comp-acct-wrap-" + curBot.ID)
+									acctWrap.Children(func() {
+										components.GhostButton(pal, a.codexAccountCompactLabel(k.codexAccountID)+" ▾", icons.user, pal.TextMuted, k.acctActive).
+											Key("bots-comp-acct-" + curBot.ID).
+											OnClick(func() {
+												anchor := acctWrap.Bounds()
+												if top := surface.Bounds().Y; top >= 240 {
+													anchor.Y = top
+												}
+												a.openBotCodexAccountPicker(curBot.ID, false, anchor)
+											})
+									})
+								}
 
 								permLbl := a.botPermissionLabel(curBot.PermissionMode)
 								permCol := pal.TextMuted
@@ -3196,6 +3255,9 @@ func (a *App) renderBotMessageCopyAction(pal components.Palette, copyKey, text s
 }
 
 func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bots.BotItem) {
+	a.renderBotItemCardWithDraft(pal, b, it, a.ensureBotsState().customDecision)
+}
+func (a *App) renderBotItemCardWithDraft(pal components.Palette, b *bots.Bot, it bots.BotItem, draft *ui.Signal[string]) {
 	if it.Resolved != "" || it.Status == bots.ItemClosed {
 		components.Inset(pal).Style(s.Padding(8, 12)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -3205,7 +3267,7 @@ func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bo
 		})
 		return
 	}
-	st := a.ensureBotsState()
+
 	components.Card(pal).Style(s.Padding(12, 14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -3233,13 +3295,13 @@ func (a *App) renderInlineBotItemCard(pal components.Palette, b *bots.Bot, it bo
 				}
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				components.TextField(pal, "inline-custom-"+it.ID, st.customDecision, a.t("bots.customDecisionPlaceholder")).Style(s.Grow(1))
+				components.TextField(pal, "inline-custom-"+it.ID, draft, a.t("bots.customDecisionPlaceholder")).Style(s.Grow(1))
 				components.SecondaryButton(pal, a.t("bots.reply"), nil).Key("inline-custom-send-" + it.ID).OnClick(func() {
-					ans := strings.TrimSpace(st.customDecision.Peek())
+					ans := strings.TrimSpace(draft.Peek())
 					if ans == "" {
 						return
 					}
-					st.customDecision.Set("")
+					draft.Set("")
 					a.resolveBotItem(b, it, ans)
 				})
 			})
@@ -3597,6 +3659,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 				modeLabel = a.t("bots.groupModeCoordinator")
 			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				a.boardButton(pal, "group", groupID)
 				components.SecondaryButton(pal, modeLabel, nil).Key("grp-mode-" + k.groupID).OnClick(func() {
 					if g := mgr.GroupByID(groupID); g != nil {
 						next := "mention"
@@ -4358,9 +4421,6 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 		Title:        truncateRunes(prompt, 40),
 		AgentLabel:   strings.TrimSpace(b.Provider + " " + b.Model),
 		Status:       "waiting",
-		Added:        18,
-		Removed:      3,
-		FilesCount:   2,
 		Summary:      a.t("bots.workerReadySummary"),
 		Messages: []bots.BotMessage{
 			{

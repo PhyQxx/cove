@@ -285,16 +285,28 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	id := src.ID
 	*src = *sampleHandoff()
 	src.ID = id
-	src.Workspace = WorkspaceQuick
+	src.Workspace = WorkspaceMainRepo
+	src.WorktreePath = t.TempDir()
 	src.Queue = nil
 	src.Mode = agent.ModeClaudeBypass
 	src.ForkPending = true
 	src.ContextWindowID = "old"
 	src.ServiceTier = "fast"
 	src.AvailableCommands = []agent.SlashCommand{{Name: "old"}}
+	sibling := &Thread{
+		ID: "running-sibling", WorktreePath: src.WorktreePath, Workspace: WorkspaceMainRepo,
+		Provider: ProviderCodex, SessionID: "sibling-session", Status: StatusRunning,
+	}
+	a.Threads = append(a.Threads, sibling)
 	tab := a.activeTab()
 	tab.ComposerInput = "continue now"
 	a.stageSwitch(tab, src, ProviderCodex, "example-model", "high")
+	if tab.pendingSwitch == nil {
+		t.Fatal("a running conversation in the same directory blocked model selection")
+	}
+	if a.canStartHandoff(src, tab.pendingSwitch) {
+		t.Fatal("a separate handoff should still wait for the workspace")
+	}
 	if src.Provider != ProviderClaude || src.SessionID != "example-session" || len(runner.reqs) > 0 {
 		t.Fatal("switched before sending")
 	}
@@ -312,6 +324,9 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	tester.Frame()
 	if len(runner.reqs) != 1 {
 		t.Fatal("expected exactly one request")
+	}
+	if sibling.Status != StatusRunning || sibling.SessionID != "sibling-session" {
+		t.Fatal("switch affected the running conversation")
 	}
 	req := runner.reqs[0]
 	if req.SessionCacheGeneration == "" || req.SessionID != "" || req.ForkSession || req.Provider != agent.ProviderCodex || req.ThreadID != id || req.Model != "example-model" || req.Effort != "high" || req.Mode != agent.ModeCodexWorkspaceWrite || req.ContextWindow != "" || req.ServiceTier != "" {

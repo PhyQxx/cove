@@ -68,7 +68,7 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(nil, auth)
-	srv.SetBots(mgr, stubRunner{})
+	srv.SetBots(mgr, stubRunner{}, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -509,7 +509,7 @@ func TestRemoteBotsApprovalsInAskMode(t *testing.T) {
 		externalDecision: make(chan agent.ApprovalDecision, 1),
 	}
 	srv := NewServer(nil, auth)
-	srv.SetBots(mgr, runner)
+	srv.SetBots(mgr, runner, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -612,7 +612,7 @@ func TestBotProjectsWithDuplicateNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 	rec := httptest.NewRecorder()
 	srv.handleBotsSnapshot(rec, httptest.NewRequest("GET", "/api/v1/bots/snapshot", nil), PairedDevice{})
 	var snap BotsSnapshot
@@ -662,12 +662,12 @@ func TestRemoteBotsDeclineQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &botQuestionRunner{}
-	_, err = newResidentBotExecutor(r, mgr)(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	_, err = newResidentBotExecutor(r, mgr, "")(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
 	if err != nil || !r.declined {
 		t.Errorf("resident bot left question pending: %v", err)
 	}
 	r.declined = false
-	h := newBotsHub(mgr, r)
+	h := newBotsHub(mgr, r, "")
 	done := make(chan struct{})
 	h.streamRemoteBotTurn("mock", agent.RunRequest{Provider: agent.ProviderPi}, "mock", "chat", "", nil,
 		func(f func(*bots.BotMessage), _ bool) { f(&bots.BotMessage{}) },
@@ -755,7 +755,7 @@ func TestRemoteBotApprovalPopulatesRealProducerFields(t *testing.T) {
 		},
 	}
 
-	h := newBotsHub(mgr, r)
+	h := newBotsHub(mgr, r, "")
 	req := agent.RunRequest{
 		Provider: agent.ProviderClaude,
 		Mode:     bots.ParsePermissionMode(agent.ProviderClaude, b.PermissionMode),
@@ -845,7 +845,7 @@ func TestRemoteBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testin
 					},
 				}
 
-				h := newBotsHub(mgr, r)
+				h := newBotsHub(mgr, r, "")
 				prov := parseResidentBotProvider(b.Provider)
 				req := agent.RunRequest{
 					Provider: prov,
@@ -909,7 +909,7 @@ func TestRemoteBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testin
 			},
 		}
 
-		h := newBotsHub(mgr, r)
+		h := newBotsHub(mgr, r, "")
 		req := agent.RunRequest{
 			Provider: agent.ProviderOpenCode,
 			Mode:     bots.ParsePermissionMode(agent.ProviderOpenCode, b.PermissionMode),
@@ -1036,7 +1036,7 @@ func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1132,7 +1132,7 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 			{Kind: agent.EventToolEnd, ToolID: "call-2"},
 			{Kind: agent.EventDone},
 		}}
-		h := newBotsHub(mgr, r)
+		h := newBotsHub(mgr, r, "")
 		var msg bots.BotMessage
 		done := make(chan bool, 1)
 		h.streamRemoteBotTurn("mock-blocks", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
@@ -1171,7 +1171,7 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 			{Kind: agent.EventText, Text: "Done."},
 			{Kind: agent.EventDone},
 		}}
-		h := newBotsHub(mgr, r)
+		h := newBotsHub(mgr, r, "")
 		msg := bots.BotMessage{ID: "rm-wl-1", Kind: "assistant", Streaming: true}
 		done := make(chan bool, 1)
 		h.streamRemoteBotTurn("mock-interleaved", agent.RunRequest{Provider: agent.ProviderClaude}, "", "", "", nil,
@@ -1219,7 +1219,7 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 			{Kind: agent.EventStatus, StatusKey: "chat.statusContextCompacted"},
 			{Kind: agent.EventDone},
 		}}
-		h := newBotsHub(mgr, r)
+		h := newBotsHub(mgr, r, "")
 		var msg bots.BotMessage
 		done := make(chan bool, 1)
 		h.streamRemoteBotTurn("mock-compact", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
@@ -1240,7 +1240,7 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 			{Kind: agent.EventGoalFallback, Text: "/goal synthetic"},
 			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
 		}}
-		h := newBotsHub(mgr, r)
+		h := newBotsHub(mgr, r, "")
 		var msg bots.BotMessage
 		done := make(chan bool, 1)
 		h.streamRemoteBotTurn("mock-goal", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
@@ -1277,7 +1277,7 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 			{Kind: agent.EventText, Text: "Checks complete."},
 			{Kind: agent.EventDone},
 		}}
-		h := newBotsHub(mgr, r)
+		h := newBotsHub(mgr, r, "")
 		var msg bots.BotMessage
 		done := make(chan bool, 1)
 		h.streamRemoteBotTurn("mock-opencode-tools", agent.RunRequest{Provider: agent.ProviderOpenCode}, "", "", "", nil,
@@ -1357,7 +1357,7 @@ func TestRemoteBotsSnapshotIncludesAgents(t *testing.T) {
 			Agents: wantAgents,
 		},
 	}, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1427,7 +1427,7 @@ func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1538,7 +1538,7 @@ func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1659,7 +1659,7 @@ func TestRemoteBotQueueAutoDrainSteerAndCancel(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, runner)
+	srv.SetBots(mgr, runner, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1819,7 +1819,7 @@ func TestRemoteBotChatResetForwardsSessionCacheGenerationAndFreshSidecars(t *tes
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, runner)
+	srv.SetBots(mgr, runner, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1930,7 +1930,7 @@ func TestRemoteBotApprovalDenyAllLocalesAndDraftPR(t *testing.T) {
 	}
 	code := auth.CreatePairingCode(5 * time.Minute)
 	srv := NewServer(mockEng, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 	client, err := PairHost(ctx, ts.URL, code, "Mobile")
@@ -2025,7 +2025,7 @@ func TestRemoteBotWorkerEnforcesAllowedRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := NewServer(eng, auth)
-	srv.SetBots(mgr, nil)
+	srv.SetBots(mgr, nil, "")
 
 	for _, tc := range []struct {
 		name  string
@@ -2084,7 +2084,7 @@ func TestRemoteBotStaleChatIDResetPartialPatchAndDesktopReverseSync(t *testing.T
 		t.Fatal(err)
 	}
 	srv := NewServer(mockEng, auth)
-	srv.SetBots(mgr, runner)
+	srv.SetBots(mgr, runner, "")
 	defer srv.bots.waitRuns()
 
 	// 1. Stale/missing chatID must return 404 without polluting Home Chat.

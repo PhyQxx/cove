@@ -627,6 +627,9 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 				a.renderBotDistillSettingsAndStatus(pal, "bots-", b, mgr.DistillStatus(b.ID), func(prov, model string) {
 					_ = mgr.SetDistillModel(b.ID, prov, model)
 				})
+				if Provider(parseBotProvider(b.Provider)) == ProviderCodex && len(a.CodexAccounts) > 0 {
+					a.renderBotCodexAccountSettingRow(pal, "bots-", b)
+				}
 				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
 					components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "tidy_up") })
 				})
@@ -678,6 +681,52 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 					a.showToast(a.t("bots.toastUndoDone"))
 				}
 			})
+		})
+	})
+}
+
+// renderBotCodexAccountSettingRow shows the bot's Codex account binding in the
+// Inspector Home upkeep card (Codex bots with at least one managed account).
+func (a *App) renderBotCodexAccountSettingRow(pal components.Palette, keyPrefix string, b *bots.Bot) {
+	st := a.ensureBotsState()
+	follow := strings.TrimSpace(b.CodexAccountID) == ""
+	resolved := a.effectiveBotCodexAccountID(b)
+	var btnLabel string
+	if !follow {
+		if acc := a.findCodexAccount(resolved); acc != nil {
+			btnLabel = acc.Name
+		}
+	}
+	if btnLabel == "" {
+		btnLabel = a.t("bots.codexAccountFollowDefault")
+	}
+	desc := a.codexAccountAuthSub(resolved)
+	if follow {
+		if id := strings.TrimSpace(a.DefaultCodexAccount); id == "" {
+			desc = "~/.codex"
+		}
+	}
+	active := st.acctPickerOpen && st.acctPickerForInspector && st.acctPickerBotID == b.ID
+	components.SettingRow(pal, a.t("bots.codexAccountTitle"), desc, func() {
+		bg := pal.Surface
+		borderCol := pal.Border
+		if active {
+			bg = pal.SurfaceActive
+			borderCol = pal.BorderStrong
+		}
+		var btn ui.Element
+		btn = ui.ButtonBase().Key(keyPrefix+"codex-acct-"+b.ID).Label(btnLabel).Style(
+			s.MaxWidth(168), s.Padding(5, 9), s.Radius(8),
+			s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol),
+			s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+		).OnClick(func() {
+			a.openBotCodexAccountPicker(b.ID, true, btn.Bounds())
+		})
+		btn.Children(func() {
+			ui.Icon(icons.user).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+			ui.Text(btnLabel).Style(s.FontSize(11.5), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+			ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
 		})
 	})
 }

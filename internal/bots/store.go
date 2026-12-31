@@ -524,6 +524,14 @@ func (s *Store) loadBotLocked(slug string) (*Bot, error) {
 	NormalizeConnectorIDs(bot.Connectors)
 	_ = readJSONIfExists(filepath.Join(dir, chatsFileName), &bot.Chats)
 	_ = readJSONIfExists(filepath.Join(dir, workersFileName), &bot.Workers)
+	for i := range bot.Workers {
+		w := &bot.Workers[i]
+		// Desktop dispatch used to seed this tuple alongside the initial message.
+		if !w.StatsKnown && w.Added == 18 && w.Removed == 3 && w.FilesCount == 2 &&
+			slices.ContainsFunc(w.Messages, func(msg BotMessage) bool { return msg.ID == "wm-init" }) {
+			w.Added, w.Removed, w.FilesCount = 0, 0, 0
+		}
+	}
 	bot.Activity = s.loadActivityLocked(dir, 50)
 	return &bot, nil
 }

@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"cove/internal/bots"
@@ -92,8 +94,14 @@ func TestResidentBotActiveRunsDriveDesktopStreamingUI(t *testing.T) {
 	if !app.isBotRunActive(runKey) {
 		t.Fatal("expected isBotRunActive=true while resident reports active Bot chat run")
 	}
-	if !tt.HasText(app.t("chat.working")) {
-		t.Fatalf("expected desktop Bot view to render %q while resident run is active", app.t("chat.working"))
+	workingPrefix := templatePrefix(app, "chat.workingElapsed", "{elapsed}")
+	hasWorkingElapsed := func() bool {
+		return slices.ContainsFunc(tt.Texts(), func(text string) bool {
+			return strings.HasPrefix(text, workingPrefix)
+		})
+	}
+	if !hasWorkingElapsed() {
+		t.Fatalf("expected a working timer while resident run is active, texts=%q", tt.Texts())
 	}
 
 	// Resident clears active run -> Desktop returns to idle and drops the live working header.
@@ -103,8 +111,8 @@ func TestResidentBotActiveRunsDriveDesktopStreamingUI(t *testing.T) {
 	if app.isBotRunActive(runKey) {
 		t.Fatal("expected isBotRunActive=false once resident clears BotActiveRuns")
 	}
-	if tt.HasText(app.t("chat.working")) {
-		t.Fatalf("expected %q to clear once resident run finishes", app.t("chat.working"))
+	if hasWorkingElapsed() || tt.HasText(app.t("chat.working")) {
+		t.Fatal("expected working status to clear once resident run finishes")
 	}
 }
 

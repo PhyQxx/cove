@@ -3062,8 +3062,8 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	if h := tab.pendingSwitch; h != nil {
-		if !a.canStartHandoff(t, h) {
-			a.toast(a.t("handoff.busy"))
+		if !a.canSwitchAgent(t, h) {
+			a.toast(a.t("handoff.switchBlocked"))
 			return
 		}
 		tab.pendingSwitch = nil

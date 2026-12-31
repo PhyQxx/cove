@@ -69,6 +69,12 @@ func (a *App) modelsForProvider(p Provider) []agent.ModelChoice {
 }
 
 func (a *App) modelsForWorkspace(p Provider, workDir string) []agent.ModelChoice {
+	return a.modelsForWorkspaceInHome(p, workDir, a.effectiveCodexHome(a.DefaultCodexAccount))
+}
+
+// modelsForWorkspaceInHome is modelsForWorkspace with an explicit Codex
+// CODEX_HOME override, so pickers can list models for a specific account.
+func (a *App) modelsForWorkspaceInHome(p Provider, workDir, codexHome string) []agent.ModelChoice {
 	if p == "" {
 		return nil
 	}
@@ -80,7 +86,6 @@ func (a *App) modelsForWorkspace(p Provider, workDir string) []agent.ModelChoice
 		return nil // Never show static configured IDs as available.
 	}
 	if p == ProviderCodex {
-		codexHome := a.effectiveCodexHome(a.DefaultCodexAccount)
 		if catalog := a.modelCatalogs[modelCatalogKey{provider: p, workDir: workDir, codexHome: codexHome}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
 			return catalog.models
 		}
@@ -1670,7 +1675,15 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			}
 			return prov, choices
 		}
-		choices := a.modelsForWorkspace(prov, "")
+		codexHome := ""
+		if prov == ProviderCodex && a.ModelPicker.BotTarget == "bot" && a.ModelPicker.BotID != "" {
+			if mgr := a.ensureBotsManager(); mgr != nil {
+				if bot := mgr.BotByID(a.ModelPicker.BotID); bot != nil {
+					codexHome = a.effectiveCodexHome(a.effectiveBotCodexAccountID(bot))
+				}
+			}
+		}
+		choices := a.modelsForWorkspaceInHome(prov, "", codexHome)
 		if len(choices) == 0 {
 			choices = []agent.ModelChoice{{ID: "", Label: a.t("model.default")}}
 		}
@@ -1755,6 +1768,14 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 										s.Hover(s.Background(pal.SurfaceHover)),
 									).
 									OnClick(func() {
+										if viewingProv == ProviderCodex && a.ModelPicker.BotTarget == "bot" && a.ModelPicker.BotID != "" {
+											if mgr := a.ensureBotsManager(); mgr != nil {
+												if bot := mgr.BotByID(a.ModelPicker.BotID); bot != nil {
+													a.refreshModelsAsyncForHome(viewingProv, "", a.effectiveCodexHome(a.effectiveBotCodexAccountID(bot)))
+													return
+												}
+											}
+										}
 										a.refreshModelsAsync(viewingProv, "")
 									})
 								refBtn.Children(func() {

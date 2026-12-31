@@ -352,33 +352,31 @@ func (a *App) botWorkActivityPreview(m bots.BotMessage, workdir string) string {
 	return a.activeWorkPreview(&g)
 }
 
-// botWorkStatusLabel composes the work-log header label: live turns answer
-// "working · elapsed · current activity", finished turns keep "worked for Xs".
-func (a *App) botWorkStatusLabel(m bots.BotMessage, workdir string, liveElapsed time.Duration) string {
-	if !m.Streaming {
-		return a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(m.DurationMS)})
-	}
-	if liveElapsed <= 0 {
+func (a *App) botLiveWorkStatusLabel(elapsed, activity string) string {
+	if elapsed == "" {
 		return a.t("chat.working")
 	}
-	elapsed := formatRunningElapsed(liveElapsed)
-	if act := a.botWorkActivityPreview(m, workdir); act != "" {
-		return a.tf("chat.workingElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act})
+	if activity != "" {
+		return a.tf("chat.workingElapsedActivity", map[string]any{"elapsed": elapsed, "activity": activity})
 	}
 	return a.tf("chat.workingElapsed", map[string]any{"elapsed": elapsed})
 }
 
 func (a *App) renderBotWorkStatusHeader(pal components.Palette, m bots.BotMessage, workdir string) {
-	label := a.botWorkStatusLabel(m, workdir, time.Since(m.CreatedAt))
-	streaming := m.Streaming
 	ui.Row().Style(
 		s.Width(s.Fill), s.Padding(0, 0, 6, 0),
 		s.BorderColor(pal.BorderSubtle), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Padding(3, 6, 3, 2)).Children(func() {
-			if streaming {
-				components.TextShimmer(pal, label, false, 12, 400)
+			if m.Streaming {
+				elapsed := bindLiveElapsed(nil, func() time.Time { return m.CreatedAt }, nil)
+				activity := a.botWorkActivityPreview(m, workdir)
+				components.TextShimmer(pal, func() string {
+					_ = a.sig.locale.Get()
+					return a.botLiveWorkStatusLabel(elapsed.Get(), activity)
+				}, false, 12, 400)
 			} else {
+				label := a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(m.DurationMS)})
 				ui.Text(label).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 			}
 		})
@@ -407,14 +405,11 @@ func (a *App) renderBotWorkStatusReactive(
 	})
 	elapsedSig := bindLiveElapsed(trackRev, func() time.Time {
 		m, _, ok := lookup()
-		if !ok {
+		if !ok || !m.Streaming {
 			return time.Time{}
 		}
 		return m.CreatedAt
-	}, func() bool {
-		m, _, ok := lookup()
-		return ok && m.Streaming
-	})
+	}, nil)
 	activity := ui.NewMemo(func() string {
 		trackRev()
 		_ = a.sig.locale.Get()
@@ -434,14 +429,7 @@ func (a *App) renderBotWorkStatusReactive(
 		if !m.Streaming {
 			return a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(m.DurationMS)})
 		}
-		elapsed := elapsedSig.Get()
-		if elapsed == "" {
-			return a.t("chat.working")
-		}
-		if act := activity.Get(); act != "" {
-			return a.tf("chat.workingElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act})
-		}
-		return a.tf("chat.workingElapsed", map[string]any{"elapsed": elapsed})
+		return a.botLiveWorkStatusLabel(elapsedSig.Get(), activity.Get())
 	})
 
 	ui.Show(show, func() {

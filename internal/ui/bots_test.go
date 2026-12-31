@@ -2272,7 +2272,7 @@ func TestBotEditors(t *testing.T) {
 
 func TestBotGoalExecutorRestrictions(t *testing.T) {
 	fake := &fakeBotRunner{reply: "mock reply"}
-	exec := bots.NewGoalExecutor(fake)
+	exec := bots.NewGoalExecutor(fake, nil)
 	for _, provider := range []string{"claude", "codex", "unknown"} {
 		out, err := exec(context.Background(), &bots.Bot{ID: "mock", Provider: provider, PermissionMode: "Full access"}, "mock query", t.TempDir())
 		if provider == "unknown" {
@@ -2580,6 +2580,9 @@ func TestBotAsyncQuestions(t *testing.T) {
 					close(done)
 				}
 				frameUntil(t, tt, "exit", func() bool { return !a.isBotRunActive(key) })
+				if mode == "worker" {
+					frameUntil(t, tt, "worker diff persisted", func() bool { return len(a.bots.diffRequests) == 0 })
+				}
 			}()
 			q := mockAsyncQuestion()
 			emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
@@ -5239,4 +5242,49 @@ func TestBotComposersDropFilesFoldersAndSend(t *testing.T) {
 	if !foundNoteAtt {
 		t.Fatalf("expected attachment-only group message persisted in demo mode, got %+v", updatedGrp.Messages)
 	}
+}
+
+func TestBotWorkerRefreshUsesWorktreeDiffCounts(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Scout", TemplateID: "bug-investigator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	initSynthGitRepo(t, dir, "main")
+	w, err := mgr.RegisterWorker(b.ID, bots.BotWorker{
+		Title: "Review README", WorktreePath: dir, Status: "waiting",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(content string, want [3]int) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a.openBotWorker(b.ID, w.ID)
+		select {
+		case <-a.bots.diffRequests[w.ID]:
+		case <-time.After(10 * time.Second):
+			t.Fatal("worker diff did not finish")
+		}
+		tt.Frame()
+		got := mgr.BotByID(b.ID).Workers[0]
+		if counts := [3]int{got.Added, got.Removed, got.FilesCount}; counts != want || got.Status != "waiting" {
+			t.Fatalf("got counts %v and status %q, want %v and waiting", counts, got.Status, want)
+		}
+		if n := len(a.bots.diffFiles); n != want[2] {
+			t.Fatalf("inspector has %d files, want %d", n, want[2])
+		}
+	}
+	check("# Changed\n", [3]int{1, 1, 1})
+	check("# Sample\n", [3]int{})
 }

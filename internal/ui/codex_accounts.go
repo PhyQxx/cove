@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/config"
 
@@ -97,6 +98,17 @@ func (a *App) effectiveCodexHome(accountID string) string {
 	return agent.ExpandCodexHome(acc.CodexHome)
 }
 
+// effectiveBotCodexAccountID resolves the Codex account for a bot: its explicit
+// binding when still valid, otherwise the workspace-wide default account.
+func (a *App) effectiveBotCodexAccountID(b *bots.Bot) string {
+	if b != nil {
+		if id := strings.TrimSpace(b.CodexAccountID); id != "" && a.findCodexAccount(id) != nil {
+			return id
+		}
+	}
+	return strings.TrimSpace(a.DefaultCodexAccount)
+}
+
 // applyCodexAccount injects CODEX_HOME into req.Environment when req.Provider
 // is ProviderCodex and accountID resolves to an isolated CODEX_HOME directory.
 func (a *App) applyCodexAccount(req *agent.RunRequest, accountID string) {
@@ -121,6 +133,19 @@ func (a *App) codexAccountAuth(accountID string) agent.CodexAuthInfo {
 		}
 	}
 	return agent.CodexAuthInfo{State: agent.AuthStateUnknown}
+}
+
+// codexAccountRowSub builds a picker row subtitle: email · plan when logged in,
+// otherwise the account's CODEX_HOME path (matching the chat account picker).
+func (a *App) codexAccountRowSub(accountID, codexHome string) string {
+	if info := a.codexAccountAuth(accountID); info.Email != "" {
+		sub := info.Email
+		if info.PlanType != "" {
+			sub += " · " + info.PlanType
+		}
+		return sub
+	}
+	return a.codexHomePathForDisplay(codexHome)
 }
 
 func (a *App) codexAccountLabel(accountID string) string {
@@ -258,6 +283,9 @@ func (a *App) RemoveCodexAccount(id string) {
 	a.CodexAccounts = append(a.CodexAccounts[:idx], a.CodexAccounts[idx+1:]...)
 	if a.DefaultCodexAccount == id {
 		a.DefaultCodexAccount = ""
+	}
+	if mgr := a.ensureBotsManager(); mgr != nil {
+		mgr.ClearCodexAccountRefs(id)
 	}
 	for _, th := range a.Threads {
 		if th.CodexAccountID == id {

@@ -848,12 +848,11 @@ func TestGroupSendTargetsIdleMemberInParallel(t *testing.T) {
 	a.sendBotGroupPrompt(grp.ID)
 	betaKey := a.botRunKey(botViewGroup, grp.ID+":"+beta.ID)
 
-	mu.Lock()
-	betaStarted := started[beta.ID]
-	mu.Unlock()
-	if !betaStarted {
-		t.Fatalf("Beta turn should start in parallel")
-	}
+	frameUntil(t, tt, "Beta runner starts in parallel", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return started[beta.ID]
+	})
 	if !a.isBotRunActive(alphaKey) || !a.isBotRunActive(betaKey) {
 		t.Fatalf("expected Alpha and Beta runs to coexist, alpha=%v beta=%v",
 			a.isBotRunActive(alphaKey), a.isBotRunActive(betaKey))
@@ -875,4 +874,81 @@ func TestGroupSendTargetsIdleMemberInParallel(t *testing.T) {
 	})
 	_ = tt
 	_ = mgr
+}
+
+func TestBotTranscriptElapsedAdvancesWithoutStreamEvents(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		name := "Private"
+		if group {
+			name = "Group"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, tt := newHeadlessApp(group, "zh-Hans")
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Scout", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := bots.BotMessage{Kind: "assistant", BotID: b.ID, Streaming: true}
+			var update func(string, func(*bots.BotMessage)) error
+			if group {
+				other, err := mgr.CreateBot(bots.CreateBotInput{Name: "Reviewer", Provider: "claude"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				g, err := mgr.CreateGroup("Review", []string{b.ID, other.ID}, "mention")
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg.CreatedAt = time.Now().Add(-12 * time.Second)
+				msg, err = mgr.AppendGroupMessage(g.ID, msg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				update = func(id string, mutate func(*bots.BotMessage)) error {
+					return mgr.UpdateGroupMessage(g.ID, id, mutate, true)
+				}
+				a.openBotGroup(g.ID)
+			} else {
+				chatID := b.Chats[0].ID
+				msg.CreatedAt = time.Now().Add(-12 * time.Second)
+				msg, err = mgr.AppendChatMessage(b.ID, chatID, msg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				update = func(id string, mutate func(*bots.BotMessage)) error {
+					return mgr.UpdateChatMessage(b.ID, chatID, id, mutate, true)
+				}
+				a.openBotChat(b.ID, chatID)
+			}
+			tt.Frame()
+			assertElapsed := func(elapsed string) {
+				t.Helper()
+				want := a.tf("chat.workingElapsed", map[string]any{"elapsed": elapsed})
+				if !tt.HasText(want) {
+					t.Fatalf("expected %q, texts=%q", want, tt.Texts())
+				}
+			}
+			assertElapsed("0m 12s")
+			tt.Advance(5 * time.Second)
+			assertElapsed("0m 17s")
+			if err := update(msg.ID, func(m *bots.BotMessage) {
+				m.Streaming = false
+				m.DurationMS = 17000
+				m.ToolCalls = []bots.BotToolCall{{ID: "done", Label: "Bash", Done: true}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Advance(10 * time.Second)
+			if want := a.tf("chat.workedFor", map[string]any{"duration": "17s"}); !tt.HasText(want) {
+				t.Fatalf("expected fixed duration %q, texts=%q", want, tt.Texts())
+			}
+		})
+	}
 }

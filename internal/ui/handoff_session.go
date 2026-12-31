@@ -31,23 +31,32 @@ func (h *handoffInput) matches(t *Thread) bool {
 	return t != nil && t.ID == h.sourceID && t.Provider == h.from && len(t.Messages) == h.messages
 }
 
+func threadReadyForHandoff(t *Thread) bool {
+	if t.AgentTerm != nil {
+		select {
+		case <-t.AgentTerm.Done():
+		default:
+			return false
+		}
+	}
+	busy, _ := threadActiveRun(t)
+	return !busy && !t.WorktreeCreating && t.Status == StatusReady && len(t.Queue) == 0 && t.cancelTUIStart == nil
+}
+
+func (a *App) canSwitchAgent(t *Thread, h *handoffInput) bool {
+	return h != nil && h.matches(t) && a.threadByID(t.ID) == t && h.target != t.Provider &&
+		a.canSelectAgent(h.target) && !a.isRemovingWorktree(t) && threadReadyForHandoff(t)
+}
+
 func (a *App) canStartHandoff(t *Thread, h *handoffInput) bool {
-	if h == nil || !h.matches(t) || a.threadByID(t.ID) != t || h.target == t.Provider || !a.canSelectAgent(h.target) || a.isRemovingWorktree(t) {
+	if !a.canSwitchAgent(t, h) {
 		return false
 	}
+	if !t.hasWorkspaceDir() {
+		return true
+	}
 	for _, other := range a.Threads {
-		if other != t && (!t.hasWorkspaceDir() || other.WorktreePath != t.WorktreePath) {
-			continue
-		}
-		busy, _ := threadActiveRun(other)
-		if other.AgentTerm != nil {
-			select {
-			case <-other.AgentTerm.Done():
-			default:
-				return false
-			}
-		}
-		if busy || other.WorktreeCreating || other.Status != StatusReady || len(other.Queue) > 0 || other.cancelTUIStart != nil {
+		if other != t && other.WorktreePath == t.WorktreePath && !threadReadyForHandoff(other) {
 			return false
 		}
 	}
@@ -56,8 +65,8 @@ func (a *App) canStartHandoff(t *Thread, h *handoffInput) bool {
 
 func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effort string) {
 	h := a.makeHandoff(src, handoffContinue, prov, "", "", false)
-	if tab.edit != nil || !a.canStartHandoff(src, h) {
-		a.toast(a.t("handoff.busy"))
+	if tab.edit != nil || !a.canSwitchAgent(src, h) {
+		a.toast(a.t("handoff.switchBlocked"))
 		return
 	}
 	h.model, h.effort = model, effort

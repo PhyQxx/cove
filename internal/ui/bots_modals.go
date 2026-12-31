@@ -643,6 +643,7 @@ func (a *App) renderBotsModals(pal components.Palette) {
 	a.renderBotsNewMenuPopover(pal, st)
 	a.renderBotsContextMenuPopover(pal, st)
 	a.renderBotPermPickerPopover(pal, st)
+	a.renderBotCodexAccountPickerPopover(pal, st)
 	a.renderCreateBotModal(pal, st)
 	a.renderCreateBotAvatarPopover(pal, st)
 	a.renderCreateBotHostPopover(pal, st)
@@ -1281,6 +1282,153 @@ func (a *App) renderBotPermissionMenu(pal components.Palette, anchor ui.Rect, ch
 	})
 }
 
+// openBotCodexAccountPicker shows the per-bot Codex account picker popover
+// (forInspector selects the Inspector Home row context; false = composer chip).
+func (a *App) openBotCodexAccountPicker(botID string, forInspector bool, anchor ui.Rect) {
+	st := a.ensureBotsState()
+	st.newMenuOpen = false
+	st.ctxMenuKind = ""
+	if a.ModelPicker.Open && a.ModelPicker.ForBots {
+		a.closeModelPicker()
+	}
+	if st.acctPickerOpen && st.acctPickerForInspector == forInspector && st.acctPickerBotID == botID {
+		st.acctPickerOpen = false
+		a.markBots()
+		return
+	}
+	st.acctPickerOpen = true
+	st.acctPickerForInspector = forInspector
+	st.acctPickerBotID = botID
+	st.acctPickerAnchor = anchor
+	a.markBots()
+}
+
+func (a *App) codexAccountAuthSub(accountID string) string {
+	info := a.codexAccountAuth(accountID)
+	if info.Email != "" {
+		sub := info.Email
+		if info.PlanType != "" {
+			sub += " · " + info.PlanType
+		}
+		return sub
+	}
+	if info.State == agent.AuthStateUnauthenticated {
+		return a.t("settings.agents.authMissing")
+	}
+	return "~/.codex"
+}
+
+func (a *App) renderBotCodexAccountPickerPopover(pal components.Palette, st *botsUIState) {
+	ui.Dynamic(func() {
+		a.sig.botsRev.Get()
+		if !st.acctPickerOpen || len(a.CodexAccounts) == 0 {
+			return
+		}
+		dismiss := func() {
+			st.acctPickerOpen = false
+			a.markBots()
+		}
+		const cardW float32 = 280
+		const estH float32 = 240
+		const pad float32 = 12
+		const gap float32 = 6
+		winBounds := a.currentWinBounds()
+		rawX := st.acctPickerAnchor.X
+		if st.acctPickerAnchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
+			rawX = st.acctPickerAnchor.X + st.acctPickerAnchor.W - cardW
+		}
+		rawY := st.acctPickerAnchor.Y + st.acctPickerAnchor.H + gap
+		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && st.acctPickerAnchor.Y >= estH+gap+pad {
+			rawY = st.acctPickerAnchor.Y - gap - estH
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+		ui.Overlay(func() {
+			layer := ui.Box().Key("bot-acct-pop-layer").Modal().
+				OverlayShortcut(0, ui.KeyEscape, dismiss).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
+			layer.Children(func() {
+				components.MenuBackdrop("bot-acct-pop-backdrop", 115, dismiss).Label("Dismiss Codex account picker")
+				card := components.MenuCard(pal, "bot-acct-pop-card", px, py, cardW, 116)
+				card.Style(s.Padding(8), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icons.user).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						ui.Text(a.t("picker.selectCodexAccount")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+					})
+					var bot *bots.Bot
+					if mgr := a.ensureBotsManager(); mgr != nil && st.acctPickerBotID != "" {
+						bot = mgr.BotByID(st.acctPickerBotID)
+					}
+					apply := func(accountID string) {
+						st.acctPickerOpen = false
+						if mgr := a.ensureBotsManager(); mgr != nil && st.acctPickerBotID != "" {
+							if err := mgr.SetCodexAccount(st.acctPickerBotID, accountID); err == nil {
+								a.showToast(a.tf("bots.toastCodexAccountUpdated", map[string]any{"name": a.codexAccountLabel(accountID)}))
+								a.invalidateCodexModelsForHome(a.effectiveCodexHome(accountID))
+							}
+						}
+						a.markBots()
+					}
+					explicit := ""
+					if bot != nil {
+						explicit = strings.TrimSpace(bot.CodexAccountID)
+					}
+					ui.ScrollView().Key("bot-acct-scroll").Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							// "Follow app default" row: no explicit bot binding.
+							followSub := "~/.codex"
+							if id := strings.TrimSpace(a.DefaultCodexAccount); id != "" {
+								if acc := a.findCodexAccount(id); acc != nil {
+									followSub = a.codexAccountRowSub(id, acc.CodexHome)
+								}
+							}
+							a.renderBotAcctRow(pal, "bot-acct-follow", a.t("bots.codexAccountFollowDefault"), followSub, explicit == "", func() { apply("") })
+							for _, acc := range a.CodexAccounts {
+								acc := acc
+								a.renderBotAcctRow(pal, "bot-acct-opt-"+acc.ID, acc.Name, a.codexAccountRowSub(acc.ID, acc.CodexHome), explicit == acc.ID, func() { apply(acc.ID) })
+							}
+						})
+					})
+					components.MenuDivider(pal)
+					components.MenuItem(pal, "bot-acct-manage", icons.settings, a.t("picker.manageCodexAccounts"), "", nil).OnClick(func() {
+						st.acctPickerOpen = false
+						a.SettingsSection = settingsSecAgents
+						a.OpenSettings()
+						a.markOverlays()
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderBotAcctRow(pal components.Palette, key, title, sub string, selected bool, apply func()) {
+	rowAttrs := []s.Attr{
+		s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
+		s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
+		s.Cursor(s.CursorPointer), components.HoverTransition,
+	}
+	if selected {
+		rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+	} else {
+		rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+	}
+	ui.ButtonBase().Key(key).Label(title).Style(rowAttrs...).OnClick(apply).Children(func() {
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Icon(icons.user).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Text(title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+				if sub != "" {
+					ui.Text(sub).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				}
+			})
+		})
+		if selected {
+			ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
+		}
+	})
+}
+
 func (a *App) renderBotsNewMenuPopover(pal components.Palette, st *botsUIState) {
 	ui.Dynamic(func() {
 		a.sig.botsRev.Get()
@@ -1345,12 +1493,16 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 		const menuW float32 = 200
 		menuH := float32(96)
 		if st.ctxMenuKind == "bot" {
-			menuH = 300
+			menuH = 332
 		}
 		anchor := st.ctxMenuAnchor
 		x, y := components.ClampPosition(anchor.X+16, anchor.Y+anchor.H+4, menuW, menuH, 12, a.currentWinBounds())
 		components.MenuBackdrop("bots-ctx-backdrop", 90, a.closeBotContextMenu)
 		components.MenuCard(pal, "bots-ctx-card", x, y, menuW, 100).Children(func() {
+			if st.ctxMenuKind == "bot" || st.ctxMenuKind == "group" {
+				scope, id := st.ctxMenuKind, st.ctxMenuID
+				components.MenuItem(pal, "ctx-board-"+scope, icons.bot, a.t("bots.board.title"), "", nil).OnClick(func() { a.closeBotContextMenu(); st.boardScope, st.boardID = scope, id; a.markBots() })
+			}
 			switch st.ctxMenuKind {
 			case "bot":
 				b := mgr.BotByID(st.ctxMenuID)

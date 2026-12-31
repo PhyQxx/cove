@@ -108,6 +108,7 @@ type botsHub struct {
 	modes                map[string][]agent.PermissionOption
 	mgr                  *bots.Manager
 	runner               agent.Runner
+	prefsPath            string
 	catalogResolver      func(context.Context) ([]core.Repo, []core.AgentInfo)
 	forwardApproval      func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 	desktopActiveRuns    func(ctx context.Context) []string
@@ -125,11 +126,22 @@ type botsHub struct {
 	subs        map[chan struct{}]struct{}
 }
 
-func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
+// applyBotCodexHome injects the bot's Codex account CODEX_HOME into req so
+// remote/mobile-initiated bot turns run under the same isolated login as the
+// desktop runner. See applyBotCodexHome in resident.go.
+func (h *botsHub) applyBotCodexHome(bot *bots.Bot, req *agent.RunRequest) {
+	if h == nil {
+		return
+	}
+	applyBotCodexHome(h.prefsPath, bot, req)
+}
+
+func newBotsHub(mgr *bots.Manager, runner agent.Runner, prefsPath string) *botsHub {
 	h := &botsHub{
 		modes:     make(map[string][]agent.PermissionOption),
 		mgr:       mgr,
 		runner:    runner,
+		prefsPath: prefsPath,
 		runs:      map[string]runEntry{},
 		queues:    map[string][]BotQueuedMessage{},
 		approvals: map[string]func(bool){},
@@ -1149,6 +1161,7 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				MCPServers:   mcpServers,
 				Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
 			}
+			bh.applyBotCodexHome(b, &req)
 			bh.streamRemoteBotTurnWithDrain(
 				"wk:"+wk.ID,
 				req,
