@@ -1125,6 +1125,7 @@ func ConvertAgentModelsLocalized(choices []agent.ModelChoice, translate func(str
 		out = append(out, ModelOption{
 			ID:            ch.ID,
 			Label:         label,
+			Description:   ch.Description,
 			DefaultEffort: ch.DefaultEffort,
 			Efforts:       efforts,
 		})
