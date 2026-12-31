@@ -3781,7 +3781,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							a.sig.botsRev.Get()
 							_ = a.sig.locale.Get()
 							curGrp, _ := lookupGroup()
-							if a.isBotGroupActive(curGrp) {
+							if a.groupComposerTargetsBusy(mgr, curGrp, st.composerDraft.Peek()) {
 								return a.t("chat.composerPlaceholderRunning")
 							}
 							name := g.Name
@@ -3891,7 +3891,9 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							a.sig.botsRev.Get()
 							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
 							curGrp, _ := lookupGroup()
-							return a.snapshotBotComposerCTA(a.sig.locale.Get(), a.isBotGroupActive(curGrp), hasDraft)
+							// The send/stop split follows the draft's routing
+							// targets, not "any member is streaming".
+							return a.snapshotBotComposerCTA(a.sig.locale.Get(), a.groupComposerTargetsBusy(mgr, curGrp, st.composerDraft.Get()), hasDraft)
 						}, func(k botComposerCTAKey) {
 							a.renderBotComposerCTA(
 								pal,
@@ -4497,7 +4499,12 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 	}
 	txt = st.quote.take(txt)
 	st.clearComposerDraft("grp:" + groupID)
-	if g := mgr.GroupByID(groupID); a.isBotGroupActive(g) {
+	g := mgr.GroupByID(groupID)
+	// Group semantics: a message addresses the member(s) the routing mode
+	// resolves to, and every member streams on its own run key. Queue only
+	// when those targets are busy — other members' live turns must not block
+	// the send.
+	if a.groupComposerTargetsBusy(mgr, g, txt) {
 		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{
 			Text:        txt,
 			Attachments: atts,
@@ -4506,6 +4513,22 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
 	a.startBotGroupTurnWithAttachments(groupID, txt, atts)
+}
+
+// groupComposerTargetsBusy reports whether the member bots this draft routes
+// to (per @mentions / reply mode) are streaming: only then must the message
+// queue — other members' live turns keep the send button live for parallel
+// turns on idle members.
+func (a *App) groupComposerTargetsBusy(mgr *bots.Manager, g *bots.BotGroup, draft string) bool {
+	if g == nil {
+		return false
+	}
+	for _, rb := range mgr.ResolveGroupResponders(g.ID, draft) {
+		if a.isBotRunActive(a.botRunKey(botViewGroup, g.ID+":"+rb.ID)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) createQuickBotGroup() {
