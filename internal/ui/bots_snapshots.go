@@ -114,15 +114,18 @@ type botWorkerSubheaderKey struct {
 	title          string
 	repoName       string
 	branch         string
+	status         string
 }
 
 type botWorkerBannerKey struct {
-	locale     string
-	present    bool
-	botName    string
-	branch     string
-	agentLabel string
-	summary    string
+	locale       string
+	present      bool
+	botName      string
+	branch       string
+	agentLabel   string
+	summary      string
+	status       string
+	worktreePath string
 }
 
 type botWorkerToolbarKey struct {
@@ -175,10 +178,31 @@ type remoteBotChatSubheaderKey struct {
 	name           string
 	avatar         string
 	provider       string
+	model          string
+	effort         string
 	permissionMode string
+	paused         bool
 	chatID         string
 	chatTitle      string
+	chatOrigin     string
+	canDeleteChat  bool
+	modelActive    bool
 	distill        botDistillStripKey
+}
+
+type remoteBotChatToolbarKey struct {
+	locale         string
+	present        bool
+	botID          string
+	provider       string
+	model          string
+	effort         string
+	modelActive    bool
+	permissionMode string
+	permActive     bool
+	autoResetMode  string
+	hostLabel      string
+	attCount       int
 }
 
 type remoteBotWorkerSubheaderKey struct {
@@ -186,6 +210,7 @@ type remoteBotWorkerSubheaderKey struct {
 	present  bool
 	repoName string
 	branch   string
+	status   string
 }
 
 func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int) string {
@@ -665,12 +690,17 @@ func (r *remoteWorkspace) remoteBotChatSubheaderKey(rb *remoteBotsState, botID, 
 	if b == nil {
 		return key
 	}
+	a := r.app
 	key.present = true
 	key.botID = b.ID
 	key.name = b.Name
 	key.avatar = b.Avatar
 	key.provider = b.Provider
+	key.model = b.Model
+	key.effort = b.Effort
 	key.permissionMode = b.PermissionMode
+	key.paused = b.Paused
+	key.modelActive = a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "remote-bot" && a.ModelPicker.BotID == b.ID && a.ModelPicker.RemoteHostURL == r.host.URL
 	var ch *bots.BotChat
 	for i := range b.Chats {
 		if b.Chats[i].ID == chatID {
@@ -684,12 +714,34 @@ func (r *remoteWorkspace) remoteBotChatSubheaderKey(rb *remoteBotsState, botID, 
 	if ch != nil {
 		key.chatID = ch.ID
 		key.chatTitle = ch.Title
+		key.chatOrigin = ch.Origin
+		key.canDeleteChat = len(b.Chats) > 1 && ch.ID != b.Chats[0].ID
 	}
 	var dismissedAt time.Time
 	if rb.distillDismissed != nil {
 		dismissedAt = rb.distillDismissed[b.ID]
 	}
 	key.distill = makeBotDistillStripKey(rb.snap.DistillStatus[b.ID], dismissedAt)
+	return key
+}
+
+func (r *remoteWorkspace) remoteBotChatToolbarKey(rb *remoteBotsState, botID, scrollKey, locale string) remoteBotChatToolbarKey {
+	key := remoteBotChatToolbarKey{locale: locale, hostLabel: r.hostLabel()}
+	b := rb.botByID(botID)
+	if b == nil {
+		return key
+	}
+	a := r.app
+	key.present = true
+	key.botID = b.ID
+	key.provider = b.Provider
+	key.model = b.Model
+	key.effort = b.Effort
+	key.modelActive = a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "remote-bot" && a.ModelPicker.BotID == b.ID && a.ModelPicker.RemoteHostURL == r.host.URL
+	key.permissionMode = b.PermissionMode
+	key.permActive = rb.permPickBotID == b.ID
+	key.autoResetMode = b.AutoResetMode
+	key.attCount = len(rb.composerAttachments[scrollKey])
 	return key
 }
 

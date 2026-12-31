@@ -524,7 +524,7 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 - Manage schedules: cove automations list | edit --id <id> [--silent|--no-silent] ... | toggle --id <id> | remove --id <id> | run --id <id> (use --silent for monitoring/polling checks that should stay quiet in Home Chat when nothing requires attention)
 - Memory: cove bot memory add --fact "<fact>" | list | forget --fact "<words>"
 - Needs-you card: cove bot item create --title "<question>" [--detail "<context>"] [--options "Approve,Deny"] | list | reassign --id <id> --to <bot-slug|me>
-- Isolated git worktree worker: cove bot worker create [--repo <repo>] --prompt "<coding task>" | list
+- Isolated git worktree worker: cove bot worker create [--repo <repo>] --prompt "<coding task>" | list | rm --id <id>
 - Connectors & MCP tools: cove bot connectors | cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason "..."] (propose an inline Connect card in chat whenever the owner needs an unconnected service) | cove bot tools list | add --url "https://..." [--name "<name>"] | add --command "<cmd>" [--args "<args>"] [--name "<name>"] | rm --kind <kind> (MCP updates take effect automatically on the next turn without restarting the bot or resetting the session)
 - Collaborate with other bots: cove bot list | cove bot ask --to <bot-slug> --prompt "<question>" | cove bot create --offer --name "<name>" --purpose "<purpose>" [--template <id>] [--provider <claude|codex|...>]
 </cove_bot_cli>
@@ -836,13 +836,15 @@ func (a *App) runBotStream(
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
 				finished = true
-				failed = failed || ev.Outcome != ""
+				cancelled := ev.Outcome == agent.TurnCancelled || ctx.Err() != nil
+				failed = failed || ev.Outcome != "" || cancelled
 				// Providers like Claude stream-json emit both EventTurnCompleted
 				// and EventDone; run persistence, <remember> extraction, and
 				// auto-distill scheduling once per turn so the second event
 				// never triggers a redundant distillation pass.
 				finishOnce.Do(func() {
 					emptyTxt := i18n.T(locale, "bots.runEmptyOutput")
+					stoppedTxt := i18n.T(locale, "bots.runStopped")
 					elapsedMS := time.Since(startedAt).Milliseconds()
 					var finalBotID, finalText string
 					onUpdate(func(m *bots.BotMessage) {
@@ -852,9 +854,12 @@ func (a *App) runBotStream(
 							m.ToolCalls[i].Done = true
 						}
 						if strings.TrimSpace(m.Text) == "" && !m.Failed {
-							if lastStatus != "" {
+							switch {
+							case cancelled:
+								m.Text = stoppedTxt
+							case lastStatus != "":
 								m.Text = lastStatus
-							} else {
+							default:
 								m.Text = emptyTxt
 							}
 						}
@@ -862,7 +867,7 @@ func (a *App) runBotStream(
 						finalText = m.Text
 					}, true)
 					if mgr := a.ensureBotsManager(); mgr != nil {
-						if finalBotID != "" && finalText != "" {
+						if !cancelled && finalBotID != "" && finalText != "" {
 							var cleaned string
 							cleaned, _ = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
 							if cleaned != finalText && cleaned != "" {
@@ -1874,14 +1879,39 @@ func (a *App) loadBotWorkerDiffsAsync(b *bots.Bot, wk bots.BotWorker, show bool)
 		if previous != nil {
 			<-previous
 		}
+		wtPath := expandHome(wk.WorktreePath)
+		clearDiff := func() {
+			a.postOnUI(func() {
+				if st.diffRequests[wk.ID] != done {
+					return
+				}
+				delete(st.diffRequests, wk.ID)
+				if st.diffWorkerID == wk.ID {
+					st.diffFiles = nil
+					st.diffLoading = false
+				}
+				a.markBots()
+			})
+		}
+		if strings.TrimSpace(wtPath) == "" {
+			clearDiff()
+			return
+		}
+		if _, statErr := os.Stat(wtPath); statErr != nil {
+			if os.IsNotExist(statErr) && mgr != nil {
+				mgr.ReconcileWorkers()
+			}
+			clearDiff()
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		var files []*DiffFile
 		var added, removed int
 		var err error
-		if path := expandHome(wk.WorktreePath); strings.TrimSpace(path) != "" {
+		{
 			var changes []git.FileChange
-			changes, err = git.StatusAndDiffs(ctx, path, "")
+			changes, err = git.StatusAndDiffs(ctx, wtPath, "")
 			for _, fc := range changes {
 				name := fc.Name
 				if name == "" {

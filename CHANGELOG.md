@@ -4,6 +4,17 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.59.2 (2026-12-31)
+
+Changes since `v0.59.1`.
+
+- fix(bots): detect missing worker worktrees and add worker removal (#447)
+- fix(agent): support Claude modelPicker options and labels (#444)
+- fix(remote): discover host custom models and align remote chat and bot UI (#448)
+- fix(agent): preserve Pi session on interrupted first turn and show stopped status (#446)
+- fix(ui): switch terminal tray reactively when PTY opens and add retry (#445)
+- fix(agent): resolve CLI case-insensitively and check PATHEXT on Windows (#436)
+
 ## mobile-v0.10.0 (2026-12-29)
 
 ### iOS

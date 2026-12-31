@@ -50,11 +50,53 @@ func (req RunRequest) getenv(name string) string {
 		return os.Getenv(name)
 	}
 	for i := len(req.Environment) - 1; i >= 0; i-- {
-		if key, value, ok := strings.Cut(req.Environment[i], "="); ok && key == name {
+		if key, value, ok := strings.Cut(req.Environment[i], "="); ok && process.EnvKeyMatches(key, name) {
 			return value
 		}
 	}
 	return ""
+}
+
+func lookPathInEnv(goos, candidate, pathEnv, pathext string) (string, error) {
+	if goos == "windows" {
+		hasExt := filepath.Ext(candidate) != ""
+		var exts []string
+		if !hasExt {
+			exts = strings.Split(mergeWindowsPATHEXT(pathext), ";")
+		}
+		for _, dir := range filepath.SplitList(pathEnv) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			if hasExt {
+				executable := filepath.Join(dir, candidate)
+				if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
+					return executable, nil
+				}
+				continue
+			}
+			for _, ext := range exts {
+				if ext == "" {
+					continue
+				}
+				executable := filepath.Join(dir, candidate+ext)
+				if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() {
+					return executable, nil
+				}
+			}
+		}
+		return "", exec.ErrNotFound
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		executable := filepath.Join(dir, candidate)
+		if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			return executable, nil
+		}
+	}
+	return "", exec.ErrNotFound
 }
 
 func (req RunRequest) resolveCLI(name string) (string, error) {
@@ -62,17 +104,9 @@ func (req RunRequest) resolveCLI(name string) (string, error) {
 		return ResolveCLI(name)
 	}
 	path := req.getenv("PATH")
-	lookPath := func(name string) (string, error) {
-		for _, dir := range filepath.SplitList(path) {
-			if !filepath.IsAbs(dir) {
-				continue
-			}
-			executable := filepath.Join(dir, name)
-			if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
-				return executable, nil
-			}
-		}
-		return "", exec.ErrNotFound
+	pathext := req.getenv("PATHEXT")
+	lookPath := func(candidate string) (string, error) {
+		return lookPathInEnv(runtime.GOOS, candidate, path, pathext)
 	}
 	return resolveCLI(name, lookPath, path)
 }

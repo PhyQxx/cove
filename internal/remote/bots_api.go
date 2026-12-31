@@ -66,9 +66,10 @@ type BotPatchInput struct {
 
 // BotMessageInput posts a user turn to a remote Bot chat, worker, or group.
 type BotMessageInput struct {
-	Text   string `json:"text"`
-	Sender string `json:"sender,omitempty"`
-	Steer  bool   `json:"steer,omitempty"`
+	Text        string                  `json:"text"`
+	Sender      string                  `json:"sender,omitempty"`
+	Steer       bool                    `json:"steer,omitempty"`
+	Attachments []core.AttachmentUpload `json:"attachments,omitempty"`
 }
 
 // BotWorkerInput dispatches a new isolated Git worktree worker on the remote host.
@@ -501,6 +502,7 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bots/{id}/chats/{chatID}/cancel", s.requireAuth(s.handleCancelBotChat))
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers", s.requireAuth(s.handleDispatchBotWorker))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}/workers/{workerID}", s.requireAuth(s.handleDeleteBotWorker))
 	mux.HandleFunc("GET /api/v1/bots/{id}/workers/{workerID}/diff", s.requireAuth(s.handleBotWorkerDiff))
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/messages", s.requireAuth(s.handleSendBotWorkerMessage))
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/cancel", s.requireAuth(s.handleCancelBotWorker))
@@ -567,6 +569,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 	bh.mu.Lock()
 	modes := maps.Clone(bh.modes)
 	bh.mu.Unlock()
+	bh.mgr.ReconcileWorkers()
 	botsList := bh.mgr.Bots()
 	var connStatus map[string]string
 	if cs := bh.mgr.Connectors(); cs != nil {
@@ -910,10 +913,22 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var in BotMessageInput
-	if err := decodeJSON(w, r, &in); err != nil || strings.TrimSpace(in.Text) == "" {
-		writeJSONError(w, http.StatusBadRequest, "text is required")
+	if err := decodeJSON(w, r, &in); err != nil || (strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0) {
+		writeJSONError(w, http.StatusBadRequest, "text or attachments required")
 		return
 	}
+	attRoot := filepath.Join(bh.mgr.Store().BotDir(b.Slug), "attachments")
+	staged, cleanup, stageErr := core.StageAttachments(attRoot, in.Attachments)
+	if stageErr != nil {
+		writeJSONError(w, http.StatusBadRequest, stageErr.Error())
+		return
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			cleanup()
+		}
+	}()
 	sender := strings.TrimSpace(in.Sender)
 	if sender == "" {
 		if strings.TrimSpace(dev.Name) != "" {
@@ -967,18 +982,20 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 	runKey := "chat:" + b.ID + ":" + chatID
 	if bh.runner != nil && bh.isRunActiveAny(r.Context(), s.engine, runKey) {
 		if !in.Steer {
-			qm, pos := bh.enqueue(runKey, text, sender)
+			accepted = true
+			qm, pos := bh.enqueueWithAttachments(runKey, text, sender, staged)
 			writeJSON(w, http.StatusAccepted, map[string]any{"queued": qm, "position": pos})
 			return
 		}
 		bh.cancelRunAny(r.Context(), s.engine, runKey)
 	}
 
-	msg, err := bh.startChatTurn(b, chatID, sender, text)
+	msg, err := bh.startChatTurnWithAttachments(b, chatID, sender, text, staged)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	accepted = true
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": wireBotMessage{BotMessage: msg, Streaming: msg.Streaming}})
 }
 
@@ -1298,6 +1315,22 @@ func (s *Server) handleCancelBotWorker(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": bh.cancelRunAny(r.Context(), s.engine, "wk:"+r.PathValue("workerID"))})
+}
+
+func (s *Server) handleDeleteBotWorker(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	botID := r.PathValue("id")
+	workerID := r.PathValue("workerID")
+	if err := bh.mgr.RemoveWorker(botID, workerID); err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	bh.cancelRunAny(r.Context(), s.engine, "wk:"+workerID)
+	bh.clearQueue("wk:" + workerID)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": workerID})
 }
 
 func isBotDenyKeyword(decision string) bool {
@@ -1993,10 +2026,10 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 				onDone(turnFailed)
 			})
 		}
-		finish := func() {
+		finish := func(cancelled bool) {
 			finishOnce.Do(func() {
 				elapsedMS := time.Since(startedAt).Milliseconds()
-				cancelled := ctx.Err() != nil
+				cancelled = cancelled || ctx.Err() != nil
 				var finalText string
 				onUpdate(func(m *bots.BotMessage) {
 					m.Streaming = false
@@ -2226,7 +2259,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 				if ev.Outcome != "" {
 					failed = true
 				}
-				finish()
+				finish(ev.Outcome == agent.TurnCancelled)
 			}
 		})
 		if startErr != nil {
@@ -2253,7 +2286,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 			<-handle.Done()
 		}
 
-		finish()
+		finish(ctx.Err() != nil)
 		// Run sidecar sync and worker git status after handle.Done() (outside the
 		// event callback mutex) and before defer clears the active run slot.
 		h.mgr.SyncAllSidecars()

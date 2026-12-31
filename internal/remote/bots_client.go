@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"cove/internal/bots"
+	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -178,11 +179,19 @@ func (h Host) ResetBotChat(ctx context.Context, botID, chatID string) error {
 }
 
 func (h Host) SendBotChatMessage(ctx context.Context, botID, chatID, text string) error {
-	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/chats/"+url.PathEscape(chatID)+"/messages", BotMessageInput{Text: text}, nil)
+	return h.SendBotChatMessageWithAttachments(ctx, botID, chatID, text, false, nil)
+}
+
+func (h Host) SendBotChatMessageWithAttachments(ctx context.Context, botID, chatID, text string, steer bool, attachments []core.AttachmentUpload) error {
+	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/chats/"+url.PathEscape(chatID)+"/messages", BotMessageInput{
+		Text:        text,
+		Steer:       steer,
+		Attachments: attachments,
+	}, nil)
 }
 
 func (h Host) SteerBotChatMessage(ctx context.Context, botID, chatID, text string) error {
-	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/chats/"+url.PathEscape(chatID)+"/messages", BotMessageInput{Text: text, Steer: true}, nil)
+	return h.SendBotChatMessageWithAttachments(ctx, botID, chatID, text, true, nil)
 }
 
 func (h Host) CancelBotChat(ctx context.Context, botID, chatID string) error {
@@ -212,6 +221,10 @@ func (h Host) SteerBotWorkerMessage(ctx context.Context, botID, workerID, text s
 
 func (h Host) CancelBotWorker(ctx context.Context, botID, workerID string) error {
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/workers/"+url.PathEscape(workerID)+"/cancel", struct{}{}, nil)
+}
+
+func (h Host) RemoveBotWorker(ctx context.Context, botID, workerID string) error {
+	return h.doMethod(ctx, http.MethodDelete, botPath(botID)+"/workers/"+url.PathEscape(workerID), nil, nil)
 }
 
 func (h Host) ResolveBotItem(ctx context.Context, botID, itemID, decision string) error {
