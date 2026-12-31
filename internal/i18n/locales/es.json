@@ -1296,6 +1296,8 @@
   "bots.connectorsOnline": "{count} conectores activos",
   "bots.needsApproval": "Esperando aprobación",
   "bots.moveUp": "Mover arriba",
+  "bots.groupRunningMulti": "Ejecutando · {count} bots · {activity}",
+  "bots.groupRunningCount": "Ejecutando · {count} bots",
   "bots.moveDown": "Mover abajo",
   "bots.pin": "Fijar arriba",
   "bots.unpin": "Dejar de fijar",

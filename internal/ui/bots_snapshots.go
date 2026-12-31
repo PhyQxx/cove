@@ -221,6 +221,14 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 		sb.WriteString(g.Name)
 		sb.WriteByte('\x1f')
 		sb.WriteString(strconv.Itoa(len(g.MemberBotIDs)))
+		// Live group status feeds the sidebar group row; the running member
+		// count and latest activity label keep the row in sync.
+		if act, running, live := a.groupRunActivity(g.ID, g.MemberBotIDs); live && running > 0 {
+			sb.WriteByte('\x1f')
+			sb.WriteString(strconv.Itoa(running))
+			sb.WriteByte('\x1f')
+			sb.WriteString(act.label)
+		}
 	}
 	sb.WriteByte('\x00')
 

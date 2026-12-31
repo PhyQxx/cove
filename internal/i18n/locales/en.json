@@ -1296,6 +1296,8 @@
   "bots.connectorsOnline": "{count} connectors active",
   "bots.needsApproval": "Needs approval",
   "bots.moveUp": "Move up",
+  "bots.groupRunningMulti": "Running · {count} bots · {activity}",
+  "bots.groupRunningCount": "Running · {count} bots",
   "bots.moveDown": "Move down",
   "bots.pin": "Pin to top",
   "bots.unpin": "Unpin",

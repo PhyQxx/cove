@@ -1178,8 +1178,9 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 		return
 	}
 
-	// Section 1: Bot Groups
-	if len(groups) > 0 && filter == 0 {
+	// Section 1: Bot Groups (kept visible under the Running filter while any
+	// member bot streams)
+	if len(groups) > 0 && (filter == 0 || filter == 2) {
 		ui.Row().Key("bots-sec-groups").Style(s.Width(s.Fill), s.Padding(6, 10, 4, 10), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			ui.Text(a.t("bots.sectionGroups")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			ui.Text(strconv.Itoa(len(groups))).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.FontFeatures(components.TabularNums))
@@ -1187,6 +1188,10 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 		for _, g := range groups {
 			grp := g
 			if q != "" && !strings.Contains(strings.ToLower(grp.Name), q) {
+				continue
+			}
+			_, grpRunning, grpLive := a.groupRunActivity(grp.ID, grp.MemberBotIDs)
+			if filter == 2 && !(grpLive && grpRunning > 0) {
 				continue
 			}
 			active := st.viewKind == botViewGroup && st.activeGrpID == grp.ID
@@ -1209,7 +1214,13 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				ui.Icon(icons.chatIcon).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Text("# "+grp.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					ui.Text(a.tf("bots.groupMembers", map[string]any{"count": len(grp.MemberBotIDs)})).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					// Live group status: how many member bots are streaming and
+					// what the most recent one is doing right now.
+					if act, running, live := a.groupRunActivity(grp.ID, grp.MemberBotIDs); live && running > 0 {
+						a.renderGroupRunningSub(pal, act, running)
+					} else {
+						ui.Text(a.tf("bots.groupMembers", map[string]any{"count": len(grp.MemberBotIDs)})).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					}
 				})
 			})
 		}
@@ -3661,21 +3672,37 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						})
 					})
 					m.Text = a.botMessageText(m)
-					if m.Streaming && st.questions[m.ID] == nil && strings.TrimSpace(m.Text) == "" {
-						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 0, 27)).Children(func() {
-							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-							ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						})
-					} else if strings.TrimSpace(m.Text) != "" {
+					if st.expandedWorklog == nil {
+						st.expandedWorklog = map[string]bool{}
+					}
+					if m.Failed {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27), s.Gap(6)).Children(func() {
-							if m.Failed {
-								a.botQuoteSelection(pal, selectableMessage(m.Text, pal.Danger), m, speakerName)
-							} else {
-								a.renderBotMarkdown(pal, mb, m, "", m.Text)
-							}
-							if !m.Streaming {
-								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, nil)
-							}
+							a.botQuoteSelection(pal, selectableMessage(m.Text, pal.Danger), m, speakerName)
+						})
+					} else {
+						// Group messages render the same interleaved work-log as
+						// single-bot chats: the streaming header carries the
+						// elapsed time and current activity, and tool/reasoning
+						// trails stay inspectable instead of a bare spinner.
+						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27), s.Gap(6)).Children(func() {
+							rawText := m.Text
+							_, _, bodyText := m.ResolveTrigger(rawText)
+							tailText := a.renderBotTimelineStatic(pal, m, rawText, bodyText, "", st.expandedWorklog, func() {
+								if st.transcriptHold != nil {
+									st.transcriptHold()
+								}
+								a.markBots()
+							}, func(prose string) {
+								a.renderBotMarkdown(pal, mb, m, "", prose)
+							})
+							ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+								if strings.TrimSpace(tailText) != "" {
+									a.renderBotMarkdown(pal, mb, m, "", tailText)
+								}
+								if !m.Streaming {
+									a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, bodyText, nil)
+								}
+							})
 						})
 					}
 					a.renderBotQuestions(pal, m.ID)
@@ -4572,4 +4599,49 @@ func botWorkerStatusColor(pal components.Palette, status string) s.Color {
 	default: // "queued", "", unknown legacy values
 		return pal.TextMuted
 	}
+}
+
+// groupRunActivity scans a group's member runs and returns the most recent
+// activity snapshot plus how many member bots are streaming right now.
+func (a *App) groupRunActivity(groupID string, memberIDs []string) (latest botRunActivity, running int, live bool) {
+	for _, id := range memberIDs {
+		key := a.botRunKey(botViewGroup, groupID+":"+id)
+		if !a.isBotRunActive(key) {
+			continue
+		}
+		running++
+		live = true
+		if snap, ok := a.botRunActivitySnapshot(key); ok && snap.at.After(latest.at) {
+			latest = snap
+		}
+	}
+	return latest, running, live
+}
+
+// renderGroupRunningSub shows the live group status sub-label: a single
+// streaming member reads like a bot row, several members surface the count.
+func (a *App) renderGroupRunningSub(pal components.Palette, act botRunActivity, running int) {
+	elapsedSig := bindLiveElapsed(nil, func() time.Time { return act.startedAt }, nil)
+	label := ui.NewMemo(func() string {
+		_ = a.sig.locale.Get()
+		if running > 1 {
+			activity := strings.TrimSpace(act.label)
+			if activity == "" {
+				return a.tf("bots.groupRunningCount", map[string]any{"count": running})
+			}
+			return a.tf("bots.groupRunningMulti", map[string]any{"count": running, "activity": activity})
+		}
+		elapsed := elapsedSig.Get()
+		if elapsed == "" {
+			return a.t("status.running")
+		}
+		if act.label != "" {
+			return a.tf("bots.runningElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act.label})
+		}
+		return a.tf("bots.runningElapsed", map[string]any{"elapsed": elapsed})
+	})
+	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+	})
 }

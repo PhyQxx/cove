@@ -1296,6 +1296,8 @@
   "bots.connectorsOnline": "{count} 個連接器在線",
   "bots.needsApproval": "等待審批",
   "bots.moveUp": "上移",
+  "bots.groupRunningMulti": "執行中 · {count} 個 Bot · {activity}",
+  "bots.groupRunningCount": "執行中 · {count} 個 Bot",
   "bots.moveDown": "下移",
   "bots.pin": "置頂",
   "bots.unpin": "取消置頂",
