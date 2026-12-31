@@ -4320,7 +4320,17 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 	if byPath && repoPath == "" {
 		return bots.BotWorker{}, bots.ErrRepoNotAllowed
 	}
+	// Multiple workers dispatched in the same second must not share a branch:
+	// the worktree path is derived from it, so a collision silently starves
+	// every later worker of its checkout.
+	usedBranches := map[string]bool{}
+	for i := range b.Workers {
+		usedBranches[strings.TrimSpace(b.Workers[i].Branch)] = true
+	}
 	branch := fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().Unix()%10000)
+	for usedBranches[branch] {
+		branch = fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().UnixNano()%1_000_000_000)
+	}
 	wtRoot := a.WorktreeRoot
 	if strings.TrimSpace(wtRoot) == "" {
 		wtRoot = "~/.worktrees"
@@ -4364,15 +4374,19 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				_, _, _, err := git.CreateWorktree(ctx, rPath, wPath, br, base, runSetup)
-				if err == nil {
-					a.postOnUI(func() {
-						a.track("worktree_created")
-						a.refreshBotWorkerDiffsAsync(botRef, workerRef)
-						if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
-							a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
-						}
-					})
-				}
+				a.postOnUI(func() {
+					if err != nil {
+						// A failed checkout must not leave the worker waiting forever.
+						_ = mgr.UpdateWorkerStatus(botRef.ID, workerRef.ID, "error", 0, 0, 0)
+						a.showToast(a.t("bots.worktreeFailed"))
+						return
+					}
+					a.track("worktree_created")
+					a.refreshBotWorkerDiffsAsync(botRef, workerRef)
+					if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
+						a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
+					}
+				})
 			}(b, wk, repoPath, plannedWTPath, branch, baseBranch, prompt, a.RunSetupScript)
 		}
 	}
