@@ -320,8 +320,10 @@ func TestBotWorkerRowLabelAndStatusColor(t *testing.T) {
 	if got := a.botWorkerRowLabel(bots.BotWorker{Branch: "bot/x-123"}); got != "bot/x-123" {
 		t.Fatalf("branch label = %q", got)
 	}
-	if got := a.botWorkerRowLabel(bots.BotWorker{Title: "修复计划页"}); got != "修复计划页" {
-		t.Fatalf("title fallback = %q", got)
+	// The human task title wins over the auto branch: titles stay unique even
+	// when same-second dispatches collide on one branch name.
+	if got := a.botWorkerRowLabel(bots.BotWorker{Branch: "bot/x-123", Title: "修复计划页"}); got != "修复计划页" {
+		t.Fatalf("title should take precedence over branch, got %q", got)
 	}
 	if got := a.botWorkerRowLabel(bots.BotWorker{RepoName: "lims"}); got != "lims" {
 		t.Fatalf("repo fallback = %q", got)
@@ -598,7 +600,8 @@ func TestSidebarWorkerRowShowsLiveProgress(t *testing.T) {
 	if !settled {
 		t.Fatalf("sidebar should settle after the worker turn ends, texts=%q", tt.Texts())
 	}
-	if !tt.HasText("bot/ops-1611") {
+	// Title-first labeling keeps the row identifiable even when auto branches collide.
+	if !tt.HasText("修复 lab-request 模块") {
 		t.Fatalf("worker row label missing after settle, texts=%q", tt.Texts())
 	}
 }

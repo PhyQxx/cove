@@ -1297,6 +1297,7 @@
   "bots.needsApproval": "等待審批",
   "bots.moveUp": "上移",
   "bots.groupRunningMulti": "執行中 · {count} 個 Bot · {activity}",
+  "bots.deleteWorker": "刪除 Worker",
   "bots.worktreeFailed": "Worktree 建立失敗",
   "bots.groupRunningCount": "執行中 · {count} 個 Bot",
   "bots.moveDown": "下移",

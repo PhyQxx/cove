@@ -1430,6 +1430,20 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 						a.deleteBotChat(botID, chatID)
 					})
 				}
+			case "worker":
+				parts := strings.SplitN(st.ctxMenuID, "::", 2)
+				if len(parts) != 2 {
+					return
+				}
+				wbotID, wkwID := parts[0], parts[1]
+				components.MenuItem(pal, "wk-ctx-delete", icons.trash, a.t("bots.deleteWorker"), "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					// A live turn for this worker must not survive the record.
+					a.cancelBotRun(a.botRunKey(botViewWorker, wkwID))
+					if err := mgr.DeleteWorker(wbotID, wkwID); err != nil {
+						a.showToast(a.t("bots.deleteWorkerFailed"))
+					}
+				})
 			case "group":
 				g := mgr.GroupByID(st.ctxMenuID)
 				if g == nil {

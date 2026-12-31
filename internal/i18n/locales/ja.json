@@ -1297,6 +1297,7 @@
   "bots.needsApproval": "承認待ち",
   "bots.moveUp": "上へ移動",
   "bots.groupRunningMulti": "実行中 · {count} Bot · {activity}",
+  "bots.deleteWorker": "ワーカーを削除",
   "bots.worktreeFailed": "ワークツリーの作成に失敗",
   "bots.groupRunningCount": "実行中 · {count} Bot",
   "bots.moveDown": "下へ移動",

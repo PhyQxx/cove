@@ -1297,6 +1297,7 @@
   "bots.needsApproval": "Needs approval",
   "bots.moveUp": "Move up",
   "bots.groupRunningMulti": "Running · {count} bots · {activity}",
+  "bots.deleteWorker": "Delete worker",
   "bots.worktreeFailed": "Worktree creation failed",
   "bots.groupRunningCount": "Running · {count} bots",
   "bots.moveDown": "Move down",
