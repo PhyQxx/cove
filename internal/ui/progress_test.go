@@ -701,3 +701,56 @@ func TestBotGroupSidebarAndTranscriptLiveProgress(t *testing.T) {
 		t.Fatalf("group row should settle back to member count, texts=%q", tt.Texts())
 	}
 }
+
+func TestQueuedWorkersClaimedByDesktop(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Repos = []Repo{{Name: "xingyun-lims", Path: filepath.Join(t.TempDir(), "repo"), RemoteSlug: "PhyQxx/xingyun-lims"}}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "OpsBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The `cove bot worker create` CLI registers workers as queued with the
+	// remote slug instead of a local checkout name; the desktop must adopt
+	// them and launch the real worktree flow.
+	wk, err := mgr.RegisterWorker(bot.ID, bots.BotWorker{
+		Status:   "queued",
+		ChatID:   bot.Chats[0].ID,
+		RepoName: "PhyQxx/xingyun-lims",
+		Title:    "负责 AI v2.0 首批 M0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launched, superseded := false, false
+	frameUntil(t, tt, "queued worker claimed and relaunched", func() bool {
+		for _, w := range mgr.BotByID(bot.ID).Workers {
+			switch w.Status {
+			case "waiting":
+				if w.RepoName == "xingyun-lims" {
+					launched = true
+				}
+			case "superseded":
+				if w.ID == wk.ID {
+					superseded = true
+				}
+			}
+		}
+		return launched && superseded
+	})
+	_ = tt
+	if !launched || !superseded {
+		statuses := []string{}
+		for _, w := range mgr.BotByID(bot.ID).Workers {
+			statuses = append(statuses, w.ID+":"+w.Status+":"+w.RepoName)
+		}
+		t.Fatalf("expected replacement waiting worker and superseded orphan, launched=%v superseded=%v workers=%v", launched, superseded, statuses)
+	}
+}
