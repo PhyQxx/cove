@@ -65,6 +65,9 @@ type botsUIState struct {
 	questions map[string]*botQuestions
 	// Pending follow-up prompts waiting for an active bot chat, worker, or group turn to finish.
 	queues map[string][]QueuedMessage
+	// Queued workers this desktop already adopted (claimed once per session so
+	// a failed claim is not retried on every manager change).
+	claimedWorkers map[string]bool
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -394,8 +397,10 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 				// botsDotTone() and inboxDotTone() already subscribe to botsRev directly,
 				// so avoid bumping sidebarRev on every bot streaming delta.
 				a.markBots()
+				a.claimQueuedBotWorkers(mgr)
 			})
 		})
+		a.claimQueuedBotWorkers(mgr)
 		mgr.SetOnDelivery(func(b *bots.Bot, chatID, title, body string) {
 			a.postOnUI(func() {
 				if b == nil {
@@ -4281,16 +4286,36 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 	}
 	// A path grant identifies a single checkout even when repository names collide.
 	byPath := filepath.IsAbs(repoName)
-	for _, r := range a.Repos {
-		if (byPath && r.Path == repoName) || (!byPath && strings.EqualFold(r.Name, repoName)) {
-			repoName = r.Name
-			repoPath = r.Path
+	matchedIdx, fallbackIdx := -1, -1
+	for i, r := range a.Repos {
+		if byPath {
+			if r.Path == repoName {
+				matchedIdx = i
+				break
+			}
+			continue
+		}
+		if strings.EqualFold(r.Name, repoName) {
+			matchedIdx = i
 			break
 		}
-		if !byPath && repoPath == "" {
-			repoName = r.Name
-			repoPath = r.Path
+		if fallbackIdx < 0 {
+			fallbackIdx = i
 		}
+		// Workers dispatched by CLI/remote tools often carry the remote slug
+		// ("owner/repo") instead of the local checkout name.
+		if matchedIdx < 0 && r.RemoteSlug != "" && strings.EqualFold(r.RemoteSlug, repoName) {
+			matchedIdx = i
+			break
+		}
+	}
+	switch {
+	case matchedIdx >= 0:
+		repoName = a.Repos[matchedIdx].Name
+		repoPath = a.Repos[matchedIdx].Path
+	case fallbackIdx >= 0:
+		repoName = a.Repos[fallbackIdx].Name
+		repoPath = a.Repos[fallbackIdx].Path
 	}
 	if byPath && repoPath == "" {
 		return bots.BotWorker{}, bots.ErrRepoNotAllowed
@@ -4644,4 +4669,41 @@ func (a *App) renderGroupRunningSub(pal components.Palette, act botRunActivity, 
 		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
 		ui.Text(label).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 	})
+}
+
+// claimQueuedBotWorkers adopts workers created outside the desktop launcher
+// (the `cove bot worker create` CLI registers them as queued with no
+// worktree, and nothing else ever picks them up): resolve the repo by name,
+// path, or remote slug, dispatch a real worker for the same chat and prompt,
+// and mark the orphan superseded once the replacement lands. Each worker is
+// claimed at most once per session so unresolvable repos do not spam.
+func (a *App) claimQueuedBotWorkers(mgr *bots.Manager) {
+	if mgr == nil {
+		return
+	}
+	st := a.ensureBotsState()
+	if st.claimedWorkers == nil {
+		st.claimedWorkers = map[string]bool{}
+	}
+	for _, b := range mgr.Bots() {
+		if b.Paused {
+			continue
+		}
+		for i := range b.Workers {
+			wk := b.Workers[i]
+			if wk.Status != "queued" || st.claimedWorkers[wk.ID] {
+				continue
+			}
+			if wk.ChatID == "" || strings.TrimSpace(wk.Title) == "" {
+				continue // nothing to launch and no prompt to carry over
+			}
+			st.claimedWorkers[wk.ID] = true
+			botRef, chatID, repoHint, title := b, wk.ChatID, wk.RepoName, wk.Title
+			a.postOnUI(func() {
+				if _, err := a.dispatchBotWorkerForRepo(botRef, chatID, repoHint, title); err == nil {
+					_ = mgr.UpdateWorkerStatus(botRef.ID, wk.ID, "superseded", wk.Added, wk.Removed, wk.FilesCount)
+				}
+			})
+		}
+	}
 }
