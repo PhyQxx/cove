@@ -335,6 +335,11 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 			components.Divider(p)
 			a.renderAntigravityAPIKeySection(p, "agents-agy-key-", 0)
 		}
+
+		if prov == ProviderCodex {
+			components.Divider(p)
+			a.renderCodexAccountsSection(p, "agents-codex-acct-", 0)
+		}
 	}
 
 	// Per-agent quota tracking toggle, status, refresh, and live reading.

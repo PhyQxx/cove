@@ -311,6 +311,21 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 			sb.WriteString(ch.Origin)
 			sb.WriteByte('\x1f')
 			sb.WriteString(strconv.Itoa(st.unreadChats[b.ID+":"+ch.ID]))
+			// Chat rows stay live while the chat itself or any of its attached
+			// worktree workers runs; the marker keeps the row in sync.
+			sb.WriteByte('\x1f')
+			runMark := byte('0')
+			if a.isBotRunActive(a.botRunKey(botViewChat, b.ID+":"+ch.ID)) {
+				runMark = '1'
+			} else {
+				for _, w := range b.Workers {
+					if w.ChatID == ch.ID && a.isBotRunActive(a.botRunKey(botViewWorker, w.ID)) {
+						runMark = '2'
+						break
+					}
+				}
+			}
+			sb.WriteByte(runMark)
 		}
 		sb.WriteByte('\x1d')
 		sb.WriteString(strconv.Itoa(len(b.Workers)))
@@ -327,6 +342,10 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 			sb.WriteString(w.Status)
 			sb.WriteByte('\x1f')
 			sb.WriteString(strconv.Itoa(w.Added))
+			if act, ok := a.botRunActivitySnapshot(a.botRunKey(botViewWorker, w.ID)); ok {
+				sb.WriteByte('\x1f')
+				sb.WriteString(act.label)
+			}
 		}
 	}
 	return sb.String()
