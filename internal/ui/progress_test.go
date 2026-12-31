@@ -602,3 +602,102 @@ func TestSidebarWorkerRowShowsLiveProgress(t *testing.T) {
 		t.Fatalf("worker row label missing after settle, texts=%q", tt.Texts())
 	}
 }
+
+func TestBotGroupSidebarAndTranscriptLiveProgress(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	alpha, err := mgr.CreateBot(bots.CreateBotInput{Name: "Alpha", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CreateBot(bots.CreateBotInput{Name: "Beta", Provider: "claude", OwnerName: "Owner"}); err != nil {
+		t.Fatal(err)
+	}
+	grp, err := mgr.CreateGroup("星允产品", []string{alpha.ID, mgr.Bots()[1].ID}, "mention")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stepFinish := make(chan struct{})
+	var turnStarted atomic.Bool
+	a.Runner = &stubBotRunner{
+		onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			if !turnStarted.CompareAndSwap(false, true) {
+				go func() {
+					defer close(done)
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			}
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "g1", ToolKind: "command", ToolAction: agent.ToolActionCommand, ToolCommand: "rg -n 星允清单", ToolLabel: "Bash"})
+				<-stepFinish
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "g1"})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		},
+	}
+
+	a.setActivePage("bots")
+	a.openBotGroup(grp.ID)
+	tt.Frame()
+	if !tt.HasText(a.tf("bots.groupMembers", map[string]any{"count": 2})) {
+		t.Fatalf("expected idle group member count, texts=%q", tt.Texts())
+	}
+
+	a.startBotGroupReply(mgr, grp.ID, alpha, "审计星允清单", "")
+
+	runningPrefix := templatePrefix(a, "bots.runningElapsed", "{elapsed}")
+	deadline := time.Now().Add(5 * time.Second)
+	groupLive, headerLive := false, false
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		for _, txt := range tt.Texts() {
+			if strings.HasPrefix(txt, runningPrefix) && strings.Contains(txt, "rg -n 星允清单") {
+				groupLive = true
+			}
+			if strings.HasPrefix(txt, templatePrefix(a, "chat.workingElapsed", "{elapsed}")) && strings.Contains(txt, "rg -n 星允清单") {
+				headerLive = true
+			}
+		}
+		if groupLive && headerLive {
+			break
+		}
+	}
+	if !groupLive {
+		t.Fatalf("expected sidebar group row live status, texts=%q", tt.Texts())
+	}
+	if !headerLive {
+		t.Fatalf("expected group transcript live work-log header, texts=%q", tt.Texts())
+	}
+
+	close(stepFinish)
+	settled := false
+	settleDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(settleDeadline) {
+		tt.Frame()
+		live := false
+		for _, txt := range tt.Texts() {
+			if strings.HasPrefix(txt, runningPrefix) && strings.Contains(txt, "rg -n 星允清单") {
+				live = true
+				break
+			}
+		}
+		if !live && tt.HasText(a.tf("bots.groupMembers", map[string]any{"count": 2})) {
+			settled = true
+			break
+		}
+	}
+	if !settled {
+		t.Fatalf("group row should settle back to member count, texts=%q", tt.Texts())
+	}
+}

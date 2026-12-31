@@ -1296,6 +1296,8 @@
   "bots.connectorsOnline": "커넥터 {count}개 활성",
   "bots.needsApproval": "승인 대기",
   "bots.moveUp": "위로 이동",
+  "bots.groupRunningMulti": "실행 중 · {count} Bot · {activity}",
+  "bots.groupRunningCount": "실행 중 · {count} Bot",
   "bots.moveDown": "아래로 이동",
   "bots.pin": "고정",
   "bots.unpin": "고정 해제",
