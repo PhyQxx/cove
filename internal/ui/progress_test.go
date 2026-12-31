@@ -510,3 +510,95 @@ func TestBotChatRowShowsRunningProgress(t *testing.T) {
 		t.Fatalf("expected running activity in both bot row and Chat 2 row (got %d occurrences), texts=%q", count, tt.Texts())
 	}
 }
+
+func TestSidebarWorkerRowShowsLiveProgress(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "OpsBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wk, err := mgr.RegisterWorker(bot.ID, bots.BotWorker{
+		Status: "waiting",
+		Branch: "bot/ops-1611",
+		Title:  "修复 lab-request 模块",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stepFinish := make(chan struct{})
+	var turnStarted atomic.Bool
+	a.Runner = &stubBotRunner{
+		onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			if !turnStarted.CompareAndSwap(false, true) {
+				go func() {
+					defer close(done)
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			}
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "w1", ToolKind: "command", ToolAction: agent.ToolActionCommand, ToolCommand: "rg -n OrderDraft executor", ToolLabel: "Bash"})
+				<-stepFinish
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "w1"})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		},
+	}
+
+	a.openBotChat(bot.ID, bot.Chats[0].ID)
+	a.startBotWorkerTurn(bot, wk.ID, "修复它")
+
+	runningPrefix := templatePrefix(a, "bots.runningElapsed", "{elapsed}")
+	deadline := time.Now().Add(5 * time.Second)
+	liveRows := 0
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		liveRows = 0
+		for _, txt := range tt.Texts() {
+			if strings.HasPrefix(txt, runningPrefix) && strings.Contains(txt, "rg -n OrderDraft executor") {
+				liveRows++
+			}
+		}
+		if liveRows >= 3 {
+			break
+		}
+	}
+	if liveRows < 3 {
+		t.Fatalf("expected worker, chat and bot rows to show live progress, got %d rows, texts=%q", liveRows, tt.Texts())
+	}
+
+	close(stepFinish)
+	settled := false
+	settleDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(settleDeadline) {
+		tt.Frame()
+		live := false
+		for _, txt := range tt.Texts() {
+			if strings.HasPrefix(txt, runningPrefix) || strings.Contains(txt, "rg -n OrderDraft executor") {
+				live = true
+				break
+			}
+		}
+		if !live {
+			settled = true
+			break
+		}
+	}
+	if !settled {
+		t.Fatalf("sidebar should settle after the worker turn ends, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("bot/ops-1611") {
+		t.Fatalf("worker row label missing after settle, texts=%q", tt.Texts())
+	}
+}

@@ -1357,15 +1357,32 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				}
 				chBtn.Children(func() {
 					chRunKey := a.botRunKey(botViewChat, b.ID+":"+ch.ID)
-					chRunning := !b.Paused && a.isBotRunActive(chRunKey)
+					var act botRunActivity
+					chatLive := a.isBotRunActive(chRunKey)
+					if snap, ok := a.botRunActivitySnapshot(chRunKey); ok {
+						act = snap
+					}
+					// Stepping into a worktree worker streams under the worker
+					// run key, not the chat key — the chat row stays live while
+					// any of its attached workers are running.
+					wkRunning := false
+					for _, wkItem := range b.Workers {
+						if wkItem.ChatID != ch.ID {
+							continue
+						}
+						if snap, ok := a.botRunActivitySnapshot(a.botRunKey(botViewWorker, wkItem.ID)); ok && !chatLive {
+							act, wkRunning = snap, true
+							break
+						}
+					}
+					chRunning := !b.Paused && (chatLive || wkRunning)
 					if chRunning {
-						chAct, _ := a.botRunActivitySnapshot(chRunKey)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 								components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
 								ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 							})
-							a.renderBotRunningSub(pal, chAct)
+							a.renderBotRunningSub(pal, act)
 						})
 					} else {
 						components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
@@ -1401,6 +1418,11 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					wk := wkItem
 					wkActive := st.viewKind == botViewWorker && st.activeBotID == b.ID && st.activeWkID == wk.ID
 					wkLabel := a.botWorkerRowLabel(wk)
+					wkRunKey := a.botRunKey(botViewWorker, wk.ID)
+					// The stored worker status lags behind actual turns (stepping
+					// into a worker never flips wk.Status), so the live run
+					// registry decides the running state.
+					wkRunning := !b.Paused && a.isBotRunActive(wkRunKey)
 					wkBtn := ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Label(wkLabel).Style(
 						s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 						components.HoverTransition,
@@ -1411,6 +1433,23 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 						wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 					}
 					wkBtn.Children(func() {
+						if wkRunning {
+							ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(botWorkerStatusColor(pal, "running")), s.NoShrink(true))
+									ui.Text(wkLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+									if wk.Added > 0 {
+										ui.Text(fmt.Sprintf("+%d", wk.Added)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
+									}
+								})
+								if act, ok := a.botRunActivitySnapshot(wkRunKey); ok {
+									a.renderBotRunningSub(pal, act)
+								} else {
+									ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								}
+							})
+							return
+						}
 						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(botWorkerStatusColor(pal, wk.Status)), s.NoShrink(true))
 						ui.Text(wkLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 						if wk.Added > 0 {
