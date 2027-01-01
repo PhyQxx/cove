@@ -567,6 +567,7 @@ func (a *App) runBotStream(
 	runKey, msgID, permMode, taskTitle string,
 	req agent.RunRequest,
 	codexAccountID string,
+	resumeCtx botQuotaResumeContext,
 	prepare func(ctx context.Context, req *agent.RunRequest),
 	onSession func(string),
 	followUp func(sessionID, answer string),
@@ -576,6 +577,10 @@ func (a *App) runBotStream(
 	ctx, cancel := context.WithCancel(context.Background())
 	st := a.ensureBotsState()
 	runID := st.runs.setTask(runKey, cancel, taskTitle)
+	// A starting turn supersedes any failed turn's pending quota-resume offer.
+	if resumeCtx.msgID != "" {
+		st.dropBotQuotaResumes(resumeCtx.kind, resumeCtx.botID, resumeCtx.targetID)
+	}
 	questions := &botQuestions{}
 	// Locale reads register MyGo dependencies, so capture it before leaving the UI thread.
 	locale := a.lang()
@@ -631,6 +636,8 @@ func (a *App) runBotStream(
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
 		var lastPersist time.Time
+		var lastErrText string
+		var outcome agent.TurnOutcome
 		const streamPersistInterval = 350 * time.Millisecond
 		// Periodically flush Desktop-owned streaming progress to disk so Resident
 		// pushes live text, thinking, and tool calls to mobile clients over SSE.
@@ -823,6 +830,10 @@ func (a *App) runBotStream(
 					errMsg = strings.TrimSpace(ev.Text)
 				}
 				if errMsg != "" {
+					lastErrText = errMsg
+					if ev.Outcome != "" {
+						outcome = ev.Outcome
+					}
 					onUpdate(func(m *bots.BotMessage) {
 						m.Failed = true
 						if m.Text == "" {
@@ -831,8 +842,13 @@ func (a *App) runBotStream(
 							m.Text += "\n\n" + errMsg
 						}
 					}, false)
+				} else if ev.Outcome != "" {
+					outcome = ev.Outcome
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
 				finished = true
 				cancelled := ev.Outcome == agent.TurnCancelled || ctx.Err() != nil
 				failed = failed || ev.Outcome != "" || cancelled
@@ -903,6 +919,8 @@ func (a *App) runBotStream(
 
 		textMu.Lock()
 		done := finished
+		offerQuota := done && ctx.Err() == nil && outcome == agent.TurnFailed && agent.QuotaLimited(lastErrText)
+		sid := sessionID
 		textMu.Unlock()
 		if !done {
 			stoppedTxt := i18n.T(locale, "bots.runStopped")
@@ -917,6 +935,11 @@ func (a *App) runBotStream(
 					m.Text = stoppedTxt
 				}
 			}, true)
+		}
+		if offerQuota && resumeCtx.msgID != "" {
+			a.postOnUI(func() {
+				a.trackBotQuotaLimited(resumeCtx, req.Provider, sid)
+			})
 		}
 	}()
 }
@@ -1045,6 +1068,7 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 		runKey, msgID, b.PermissionMode, userText,
 		req,
 		a.effectiveBotCodexAccountID(b),
+		botQuotaResumeContext{kind: botViewChat, botID: botID, targetID: chatID, msgID: msgID},
 		func(ctx context.Context, r *agent.RunRequest) {
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
@@ -1158,6 +1182,7 @@ func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText 
 		runKey, msgID, b.PermissionMode, userText,
 		req,
 		a.effectiveBotCodexAccountID(b),
+		botQuotaResumeContext{kind: botViewWorker, botID: botID, targetID: workerID, msgID: msgID},
 		func(ctx context.Context, r *agent.RunRequest) {
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
@@ -1259,6 +1284,7 @@ func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID strin
 		runKey, msgID, b.PermissionMode, userText,
 		req,
 		a.effectiveBotCodexAccountID(b),
+		botQuotaResumeContext{},
 		func(ctx context.Context, r *agent.RunRequest) {
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)

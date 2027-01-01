@@ -65,6 +65,7 @@
   "quota.subtitle": "Verfolgte Agenten werden alle {minutes} Min. aktualisiert.",
   "quota.empty": "Die Nutzungsverfolgung ist für alle Agenten deaktiviert.",
   "quota.tracking": "Nutzung verfolgen",
+  "quota.autoResume": "Nach Nutzungslimit fortsetzen",
   "quota.toggle": "Nutzung für {agent} verfolgen",
   "quota.checked": "Zuletzt geprüft {time}",
   "quota.refresh": "Nutzung aktualisieren",

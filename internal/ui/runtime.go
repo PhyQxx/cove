@@ -1832,6 +1832,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.outcome = ev.Outcome
 		}
 		th.quotaLimited = msg.outcome == agent.TurnFailed && agent.QuotaLimited(msg.lastError)
+		if th.quotaLimited && a.quotaAutoResume(th.Provider) {
+			a.armThreadQuotaResume(th)
+		}
 		th.trackTurnEnd(msg.outcome)
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil

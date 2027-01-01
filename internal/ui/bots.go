@@ -70,6 +70,9 @@ type botsUIState struct {
 	// Queued workers this desktop already adopted (claimed once per session so
 	// a failed claim is not retried on every manager change).
 	claimedWorkers map[string]bool
+	// Failed quota-limited bot turns that may resume once the agent's usage
+	// recovers, keyed by assistant message ID.
+	quotaResumes map[string]*botQuotaResume
 	// Prevents overlapping background worktree existence checks off the UI thread.
 	reconcilingWorkers atomic.Bool
 
@@ -284,6 +287,7 @@ func (a *App) ensureBotsState() *botsUIState {
 		a.bots = &botsUIState{
 			questions:             make(map[string]*botQuestions),
 			queues:                make(map[string][]QueuedMessage),
+			quotaResumes:          make(map[string]*botQuotaResume),
 			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
 			collapsed:             ui.NewSignal(false),
@@ -1762,6 +1766,9 @@ type botAssistantBodySnapshot struct {
 	workerStat   string
 	itemRef      string
 	itemResolved string
+	quotaRow     bool
+	quotaArmed   bool
+	quotaReset   string
 }
 
 func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir string) botAssistantBodySnapshot {
@@ -1782,6 +1789,13 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 	if st.edit == nil && !m.Streaming {
 		chat, i := a.editableBotChat(b)
 		snap.retry = i >= 0 && i+1 < len(chat.Messages) && chat.Messages[i+1].ID == m.ID
+	}
+	// Quota polling and tracking changes invalidate the armed row's reset time.
+	if e := st.quotaResumes[m.ID]; e != nil {
+		a.sig.settingsRev.Get()
+		snap.quotaRow = true
+		snap.quotaArmed = e.armed
+		snap.quotaReset = a.quotaResetLabel(Provider(e.provider))
 	}
 	if q := st.questions[m.ID]; q != nil {
 		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
@@ -2744,6 +2758,7 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 		}
 		a.renderBotMessageCopyAction(pal, "bot-msg-"+m.ID, fullBodyText, retry)
 	}
+	a.renderBotQuotaResumeRow(pal, m.ID)
 	if m.WorkerRef != "" {
 		for _, wk := range b.Workers {
 			if wk.ID != m.WorkerRef {
@@ -4656,20 +4671,20 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				_, _, _, err := git.CreateWorktree(ctx, rPath, wPath, br, base, runSetup)
-			if err == nil {
-				a.postOnUI(func() {
-					a.track("worktree_created")
-					a.refreshBotWorkerDiffsAsync(botRef, workerRef)
-					if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
-						a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
-					}
-				})
-			} else {
-				_ = mgr.UpdateWorkerStatus(botRef.ID, workerRef.ID, bots.WorkerStatusMissing, 0, 0, 0)
-				a.postOnUI(func() {
-					a.showToast(a.t("bots.worktreeFailed"))
-				})
-			}
+				if err == nil {
+					a.postOnUI(func() {
+						a.track("worktree_created")
+						a.refreshBotWorkerDiffsAsync(botRef, workerRef)
+						if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
+							a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
+						}
+					})
+				} else {
+					_ = mgr.UpdateWorkerStatus(botRef.ID, workerRef.ID, bots.WorkerStatusMissing, 0, 0, 0)
+					a.postOnUI(func() {
+						a.showToast(a.t("bots.worktreeFailed"))
+					})
+				}
 			}(b, wk, repoPath, plannedWTPath, branch, baseBranch, prompt, a.RunSetupScript)
 		}
 	}

@@ -65,6 +65,7 @@
   "quota.subtitle": "Refreshes every {minutes} minutes for tracked agents.",
   "quota.empty": "Usage tracking is off for all agents.",
   "quota.tracking": "Track usage",
+  "quota.autoResume": "Auto-resume on usage limit",
   "quota.toggle": "Track usage for {agent}",
   "quota.checked": "Checked {time}",
   "quota.refresh": "Refresh usage",

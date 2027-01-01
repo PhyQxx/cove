@@ -187,6 +187,67 @@ func TestGoalQuotaResumeUsesEachAgentCommand(t *testing.T) {
 	}
 }
 
+func TestQuotaAutoResumeArmsWithoutClick(t *testing.T) {
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderZCode, SessionID: "mock-session", Status: StatusReady}
+	a, runner := newQuotaResumeTestApp(t, th)
+	a.setAgentQuotaAutoResume(ProviderZCode, true)
+	tester := ui.NewTester(a.View, 1100, 720)
+	th.Messages = []*Message{
+		{ID: "mock-user", IsUser: true, Text: "Ship the feature"},
+		{ID: "mock-reply", ThinkingLive: true},
+	}
+	a.applyAgentEvent(th, th.Messages[1], agent.Event{Kind: agent.EventError, Err: "您的 Coding Plan 额度已用尽，请等待额度重置"}, nil, false)
+	a.applyAgentEvent(th, th.Messages[1], agent.Event{Kind: agent.EventDone}, nil, false)
+	if !th.quotaLimited || !th.resumeOnQuota || !a.quota.tracked[ProviderZCode] {
+		t.Fatal("the automatic resume preference did not arm the failed turn")
+	}
+	tester.Frame()
+	if _, ok := tester.Find("Cancel automatic resume"); !ok || !tester.HasText("Waiting for usage to reset") {
+		t.Fatal("the auto-armed request is not shown as waiting")
+	}
+	if len(runner.reqs) > 0 {
+		t.Fatal("resumed before a usage reading")
+	}
+	a.resumeQuotaLimited(ProviderZCode, agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 15}}})
+	if th.RunHandle == nil {
+		t.Fatal("the auto-armed request did not resume")
+	}
+	<-th.RunHandle.Done()
+	if len(runner.reqs) != 1 || runner.reqs[0].SessionID != "mock-session" || runner.reqs[0].Prompt != "Continue where you left off." {
+		t.Fatalf("resume = %+v, want the continue prompt in the same session", runner.reqs)
+	}
+}
+
+func TestQuotaAutoResumeSettingPersistAndDisarms(t *testing.T) {
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderZCode, SessionID: "mock-session", Status: StatusReady, quotaLimited: true, resumeOnQuota: true}
+	a, _ := newQuotaResumeTestApp(t, th)
+	a.setAgentQuotaAutoResume(ProviderZCode, true)
+	saved, err := config.Load(a.PrefsPath)
+	if err != nil || len(saved.QuotaAutoResume) != 1 || saved.QuotaAutoResume[0] != string(ProviderZCode) {
+		t.Fatalf("the auto-resume preference did not persist: %v, %v", saved.QuotaAutoResume, err)
+	}
+	tester := ui.NewTester(a.View, 1320, 840)
+	a.SettingsSection = settingsSecAgents
+	a.OpenSettings()
+	tester.Frame()
+	if !tester.HasText(a.t("quota.autoResume")) {
+		t.Fatal("the per-agent auto-resume switch is not rendered in Settings -> Agents")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-quota-auto-resume-setting.png"), tester.Image())
+	}
+	// Turning the preference off withdraws pending waits, armed manually or not.
+	a.setAgentQuotaAutoResume(ProviderZCode, false)
+	if th.resumeOnQuota {
+		t.Fatal("the pending wait survived turning the preference off")
+	}
+	saved, err = config.Load(a.PrefsPath)
+	if err != nil || len(saved.QuotaAutoResume) != 0 {
+		t.Fatalf("the disabled preference did not persist: %v, %v", saved.QuotaAutoResume, err)
+	}
+}
+
 func TestQuotaResumeProbeFollowsWindowReset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderZCode, SessionID: "mock-session", Status: StatusReady, quotaLimited: true, resumeOnQuota: true}

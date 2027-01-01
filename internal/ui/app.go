@@ -542,6 +542,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.quota.tracked[model.Provider] = true
 		}
 	}
+	a.quota.autoResume = make(map[Provider]bool, len(p.QuotaAutoResume))
+	for _, model := range availableModels {
+		if slices.Contains(p.QuotaAutoResume, string(model.Provider)) && agent.SupportsQuota(agent.Provider(model.Provider)) {
+			a.quota.autoResume[model.Provider] = true
+		}
+	}
 	if p.LastProvider != "" {
 		a.LastProvider = Provider(p.LastProvider)
 	}
@@ -1340,13 +1346,16 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		}
 		return
 	}
-	var enabled, quotaAgents []string
+	var enabled, quotaAgents, quotaAutoResume []string
 	for _, m := range availableModels {
 		if a.EnabledAgents[m.Provider] {
 			enabled = append(enabled, string(m.Provider))
 		}
 		if a.quota.tracked[m.Provider] {
 			quotaAgents = append(quotaAgents, string(m.Provider))
+		}
+		if a.quota.autoResume[m.Provider] {
+			quotaAutoResume = append(quotaAutoResume, string(m.Provider))
 		}
 	}
 	sidebar := config.SavedSidebar{
@@ -1537,6 +1546,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		HistoryChecked:              maps.Clone(a.historyChecked),
 		EnabledAgents:               enabled,
 		QuotaAgents:                 quotaAgents,
+		QuotaAutoResume:             quotaAutoResume,
 		LastProvider:                string(a.LastProvider),
 		DefaultModels:               defaultModels,
 		DefaultEfforts:              defaultEfforts,

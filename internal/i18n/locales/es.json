@@ -65,6 +65,7 @@
   "quota.subtitle": "El uso de los agentes en seguimiento se actualiza cada {minutes} min.",
   "quota.empty": "El seguimiento de uso está desactivado para todos los agentes.",
   "quota.tracking": "Seguir el uso",
+  "quota.autoResume": "Reanudar tras el límite de uso",
   "quota.toggle": "Seguir el uso de {agent}",
   "quota.checked": "Última consulta {time}",
   "quota.refresh": "Actualizar uso",

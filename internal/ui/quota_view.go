@@ -168,6 +168,7 @@ func (a *App) renderAgentQuotaSection(pal components.Palette, model modelOption,
 		return
 	}
 	entry := a.quota.entries[provider]
+	autoResume := a.quotaAutoResume(provider)
 	ui.Column().Key("agent-quota").Style(s.Width(s.Fill), s.Padding(0, 0, 0, padLeft), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(a.t("quota.tracking")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.NoShrink(true))
@@ -185,6 +186,12 @@ func (a *App) renderAgentQuotaSection(pal components.Palette, model modelOption,
 						OnClick(func() { a.refreshAgentQuotas(true) })
 				}
 			}
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(a.t("quota.autoResume")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.NoShrink(true))
+			components.Switch(pal, "quota-auto-switch-"+string(provider), ui.NewSignal(autoResume), a.t("quota.autoResume"), func(enabled bool) {
+				a.setAgentQuotaAutoResume(provider, enabled)
+			})
 		})
 		if tracked && installed && entry != nil {
 			a.renderQuotaReading(pal, entry.reading)

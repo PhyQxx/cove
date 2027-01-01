@@ -27,6 +27,7 @@ type quotaEntry struct {
 
 type quotaState struct {
 	tracked       map[Provider]bool
+	autoResume    map[Provider]bool
 	entries       map[Provider]*quotaEntry
 	retryAt       map[Provider]time.Time
 	read          func(context.Context, agent.CLIStatus) (agent.Quota, error)
@@ -73,11 +74,45 @@ func (a *App) clearAgentQuota(provider Provider) {
 		entry.cancel()
 	}
 	delete(a.quota.entries, provider)
+	a.disarmBotQuotaResumes(agent.Provider(provider))
 	for _, th := range a.Threads {
 		if th.Provider == provider {
 			th.resumeOnQuota = false
 		}
 	}
+}
+
+// quotaAutoResume reports whether turns on this agent resume on their own once
+// a usage limit clears, without asking first. Off by default.
+func (a *App) quotaAutoResume(p Provider) bool {
+	return a.quota.autoResume[p]
+}
+
+// setAgentQuotaAutoResume turns per-agent automatic resume on or off. Turning
+// it off also stops waiting on the agent's pending resumes, armed manually or
+// not, so no turn continues after the user withdrew the behavior.
+func (a *App) setAgentQuotaAutoResume(provider Provider, enabled bool) {
+	if enabled == a.quota.autoResume[provider] || a.quota.closed || (enabled && !agent.SupportsQuota(agent.Provider(provider))) {
+		return
+	}
+	if enabled {
+		if a.quota.autoResume == nil {
+			a.quota.autoResume = make(map[Provider]bool)
+		}
+		a.quota.autoResume[provider] = true
+	} else {
+		delete(a.quota.autoResume, provider)
+		for _, th := range a.Threads {
+			if th.Provider == provider {
+				th.resumeOnQuota = false
+			}
+		}
+		a.disarmBotQuotaResumes(agent.Provider(provider))
+	}
+	a.savePreferences()
+	a.markSettings()
+	a.markChat()
+	a.markBots()
 }
 
 func (a *App) refreshAgentQuotas(force bool) {
@@ -203,9 +238,13 @@ func (a *App) scheduleQuotaPoll(next time.Time) {
 	})
 }
 
-// quotaWaiting reports whether a thread asked to resume once the agent's usage recovers.
+// quotaWaiting reports whether a thread or bot asked to resume once the
+// agent's usage recovers.
 func (a *App) quotaWaiting(p Provider) bool {
-	return slices.ContainsFunc(a.Threads, func(t *Thread) bool { return t.resumeOnQuota && t.Provider == p })
+	if slices.ContainsFunc(a.Threads, func(t *Thread) bool { return t.resumeOnQuota && t.Provider == p }) {
+		return true
+	}
+	return a.botQuotaWaiting(p)
 }
 
 // quotaResumeProbeAt reports when to probe an agent again so a waiting thread

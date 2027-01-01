@@ -288,6 +288,7 @@ type Preferences struct {
 	HistoryChecked       map[string]bool   `json:"history_checked,omitempty"`
 	EnabledAgents        []string          `json:"enabled_agents"`
 	QuotaAgents          []string          `json:"quota_agents,omitempty"`
+	QuotaAutoResume      []string          `json:"quota_auto_resume,omitempty"` // Agents that resume a quota-limited turn without asking; empty = off
 	LastProvider         string            `json:"last_provider,omitempty"`
 	DefaultModels        map[string]string `json:"default_models,omitempty"`
 	DefaultEfforts       map[string]string `json:"default_efforts,omitempty"`

@@ -65,6 +65,7 @@
   "quota.subtitle": "추적 중인 에이전트는 {minutes}분마다 갱신됩니다.",
   "quota.empty": "사용량 추적이 켜진 에이전트가 없습니다.",
   "quota.tracking": "사용량 추적",
+  "quota.autoResume": "사용량 제한 후 자동 재개",
   "quota.toggle": "{agent}의 사용량 추적",
   "quota.checked": "마지막 확인 {time}",
   "quota.refresh": "사용량 새로고침",

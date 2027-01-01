@@ -139,6 +139,7 @@ func (a *App) resumeQuotaLimited(p Provider, reading agent.Quota) {
 		a.notifyQuotaResumed(t)
 		a.markChat()
 	}
+	a.resumeBotQuotaLimited(p)
 }
 
 // A saved goal continues through its own resume command. Any other thread is
@@ -166,6 +167,25 @@ func (a *App) toggleQuotaResume(t *Thread) {
 		}
 	}
 	// The status pill and banner follow the request without a turn change.
+	if a.canSyncSignals() {
+		bumpSig(t.turnRev)
+	}
+	a.markChat()
+}
+
+// armThreadQuotaResume enters the waiting state without asking for agents
+// whose automatic resume preference is on. Like an explicit request, the
+// arming only holds in memory.
+func (a *App) armThreadQuotaResume(t *Thread) {
+	if !t.quotaLimited || t.resumeOnQuota || !quotaResumeAvailable(t) || t.SessionID == "" {
+		return
+	}
+	t.resumeOnQuota = true
+	if a.quota.tracked[t.Provider] {
+		a.refreshQuotaReading(t.Provider)
+	} else {
+		a.setAgentQuotaTracking(t.Provider, true)
+	}
 	if a.canSyncSignals() {
 		bumpSig(t.turnRev)
 	}
