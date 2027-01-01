@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/bots"
@@ -42,6 +43,14 @@ func TestBotsWorkerMissingStatusAndRemoveFlow(t *testing.T) {
 			defer a.Close()
 
 			storeDir := t.TempDir()
+			// Background worker reconciliation keeps writing into storeDir after
+			// the assertions settle; drain it before TempDir RemoveAll runs
+			// (cleanups registered here execute before the TempDir one).
+			t.Cleanup(func() {
+				for a.bots != nil && a.bots.reconcilingWorkers.Load() {
+					time.Sleep(2 * time.Millisecond)
+				}
+			})
 			mgr, err := bots.NewManager(storeDir, bots.NewMemorySecretStore())
 			if err != nil {
 				t.Fatalf("NewManager: %v", err)
@@ -112,7 +121,15 @@ func TestBotsWorkerMissingStatusAndRemoveFlow(t *testing.T) {
 				}
 				return false
 			})
-			tt.Frame()
+			// The reconciled state reaches the transcript pill, the sidebar badge,
+			// and the diff inspector hint through separate renders; wait for the
+			// last of them instead of asserting on a single frame.
+			frameUntil(t, tt, "missing worktree rendered in UI", func() bool {
+				texts := strings.Join(tt.Texts(), "\n")
+				return strings.Contains(texts, a.t("bots.workerStatus.missing")) &&
+					strings.Contains(texts, a.t("bots.workerMissingShort")) &&
+					strings.Contains(texts, a.t("bots.workerMissingDiff"))
+			})
 
 			texts := strings.Join(tt.Texts(), "\n")
 			if !strings.Contains(texts, a.t("bots.workerStatus.missing")) {
