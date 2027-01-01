@@ -1005,6 +1005,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager, prefsPath st
 			ServiceTier:  strings.TrimSpace(bot.ServiceTier),
 			Mode:         normMode,
 			ThreadID:     "bot-resident-" + bot.ID,
+			CodexPrivate: prov == agent.ProviderCodex && config.LoadCodexIsolation(prefsPath),
 			MCPServers:   mcpServers,
 			Environment:  ctrlEnv,
 		}
@@ -1180,4 +1181,14 @@ func newResidentMemoryExecutor(runner agent.Runner, prefsPath string) bots.Agent
 		}
 		return text, nil
 	}
+}
+
+func (h *botsHub) isolateCodex(provider agent.Provider, session string, isolated bool) bool {
+	if provider != agent.ProviderCodex {
+		return false
+	}
+	if session != "" {
+		return isolated
+	}
+	return config.LoadCodexIsolation(h.prefsPath)
 }

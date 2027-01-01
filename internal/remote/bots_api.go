@@ -106,10 +106,10 @@ func BotModeKey(botID, workerID string, provider agent.Provider) string {
 // botsHub coordinates remote Bot REST handlers, live CLI streaming runs,
 // and SSE invalidation broadcasts for Server.
 type botsHub struct {
+	prefsPath            string
 	modes                map[string][]agent.PermissionOption
 	mgr                  *bots.Manager
 	runner               agent.Runner
-	prefsPath            string
 	catalogResolver      func(context.Context) ([]core.Repo, []core.AgentInfo)
 	forwardApproval      func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 	desktopActiveRuns    func(ctx context.Context) []string
@@ -1172,6 +1172,7 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				WorktreePath: workDir,
 				Prompt:       prompt,
 				Model:        bh.resolveModel(b, prov),
+				CodexPrivate: bh.isolateCodex(prov, "", false),
 				Effort:       strings.TrimSpace(b.Effort),
 				ServiceTier:  strings.TrimSpace(b.ServiceTier),
 				Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
@@ -1186,7 +1187,7 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				b.ID,
 				"",
 				wk.ID,
-				func(sid string) { _ = bh.mgr.SetWorkerSessionID(b.ID, wk.ID, sid) },
+				func(sid string) { _ = bh.mgr.SetWorkerSession(b.ID, wk.ID, sid, req.CodexPrivate) },
 				func(mutate func(*bots.BotMessage), persist bool) {
 					_ = bh.mgr.UpdateWorkerMessage(b.ID, wk.ID, assistantMsg.ID, mutate, persist)
 				},

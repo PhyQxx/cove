@@ -4,6 +4,13 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.60.0 (2027-01-01)
+
+Changes since `v0.59.2`.
+
+- fix(ui): keep the image lightbox centered while zooming (#451)
+- fix(agent): preserve queued RPC replies and stabilize CI tests (#449)
+
 ## v0.59.2 (2026-12-31)
 
 Changes since `v0.59.1`.

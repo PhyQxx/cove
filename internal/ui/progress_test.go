@@ -658,7 +658,7 @@ func TestBotGroupSidebarAndTranscriptLiveProgress(t *testing.T) {
 		t.Fatalf("expected idle group member count, texts=%q", tt.Texts())
 	}
 
-	a.startBotGroupReply(mgr, grp.ID, alpha, "审计星允清单", "")
+	a.startBotGroupReplyWithAttachments(mgr, grp.ID, alpha, "审计星允清单", "", false, nil)
 
 	runningPrefix := templatePrefix(a, "bots.runningElapsed", "{elapsed}")
 	deadline := time.Now().Add(5 * time.Second)
@@ -837,7 +837,7 @@ func TestGroupSendTargetsIdleMemberInParallel(t *testing.T) {
 	a.openBotGroup(grp.ID)
 
 	// Alpha's turn streams and blocks.
-	a.startBotGroupReply(mgr, grp.ID, alpha, "第一轮推进", "")
+	a.startBotGroupReplyWithAttachments(mgr, grp.ID, alpha, "第一轮推进", "", false, nil)
 	alphaKey := a.botRunKey(botViewGroup, grp.ID+":"+alpha.ID)
 	frameUntil(t, tt, "alpha turn running", func() bool { return a.isBotRunActive(alphaKey) })
 

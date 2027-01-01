@@ -157,6 +157,7 @@ type App struct {
 	// First-launch onboarding wizard state and enabled local CLI agents.
 	ShowOnboarding bool
 	OnboardingStep int // 0 language, 1 agents
+	IsolateCodex   bool
 	EnabledAgents  map[Provider]bool
 	PrefsPath      string
 
@@ -250,7 +251,7 @@ type App struct {
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
-	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
+	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (up to 4.0)
 	imageCache            imageCache
 	remoteImageCache      imageCache
 	lightboxImage         *cachedImage
@@ -328,7 +329,7 @@ type App struct {
 	history                historyImport
 	historyChecked         map[string]bool
 	listSessions           func(context.Context, agent.Provider) ([]agent.LocalSession, error)
-	listSchedules          func(context.Context, agent.Provider, string) ([]agent.Schedule, error)
+	listSchedules          func(context.Context, agent.SessionHistoryRequest) ([]agent.Schedule, error)
 	deleteOpenCodeSchedule func(context.Context, string, string) error
 	pickHistoryDir         func(string) string
 	loadSessionTranscript  func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
@@ -363,6 +364,7 @@ func NewApp() *App {
 		botPanelWidth:          defaultBotPanelWidth,
 		diffChatPct:            defaultDiffChatPct,
 		ShowDiff:               false,
+		IsolateCodex:           config.DefaultPreferences().CodexIsolationOn(),
 		BotsResidentEnabled:    true,
 		BotsMobilePushNeedsYou: true,
 		BotsDefaultPermission:  "Ask for approval",
@@ -530,6 +532,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		}
 	}
 	a.historyChecked = maps.Clone(p.HistoryChecked)
+	a.IsolateCodex = p.CodexIsolationOn()
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -840,6 +843,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ModelLabel:       lbl,
 				ImportedDir:      st.ImportedDir,
 				SessionID:        st.SessionID,
+				CodexPrivate:     st.CodexPrivate,
 				ContextCarryover: st.ContextCarryover,
 				analyticsDay:     st.AnalyticsDay,
 				goal:             (*agent.Goal)(st.Goal),
@@ -1480,6 +1484,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ModelLabel:       th.ModelLabel,
 			ImportedDir:      th.ImportedDir,
 			SessionID:        th.SessionID,
+			CodexPrivate:     th.CodexPrivate,
 			ContextCarryover: th.ContextCarryover,
 			AnalyticsDay:     th.analyticsDay,
 			TUIStartedAt:     tuiStartedAt,
@@ -1545,6 +1550,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		Locale:                      a.LocaleOverride,
 		HistoryChecked:              maps.Clone(a.historyChecked),
 		EnabledAgents:               enabled,
+		IsolateCodex:                boolPtr(a.IsolateCodex),
 		QuotaAgents:                 quotaAgents,
 		QuotaAutoResume:             quotaAutoResume,
 		LastProvider:                string(a.LastProvider),

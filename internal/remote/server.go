@@ -53,12 +53,16 @@ func (s *Server) setControlTracker(ct *controlTracker) {
 // SetBots attaches a Bots runtime manager and CLI runner so authenticated
 // remote desktop clients can view, chat with, and administer this host's Bots.
 // prefsPath lets hub-launched turns resolve a bot's Codex account CODEX_HOME.
-func (s *Server) SetBots(mgr *bots.Manager, runner agent.Runner, prefsPath string) {
+func (s *Server) SetBots(mgr *bots.Manager, runner agent.Runner, prefsPath ...string) {
 	if mgr == nil {
 		s.bots = nil
 		return
 	}
-	s.bots = newBotsHub(mgr, runner, prefsPath)
+	path := ""
+	if len(prefsPath) > 0 {
+		path = prefsPath[0]
+	}
+	s.bots = newBotsHub(mgr, runner, path)
 	if peer, ok := s.engine.(botRunsBackend); ok {
 		s.bots.desktopActiveRuns = peer.ActiveBotRuns
 	}

@@ -3292,6 +3292,10 @@ func (m *Manager) UpdateChatMessage(botID, chatID, msgID string, mutate func(*Bo
 
 // SetChatSessionID persists the CLI agent session ID for multi-turn resume on a bot chat.
 func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
+	return m.SetChatSession(botID, chatID, sessionID, false)
+}
+
+func (m *Manager) SetChatSession(botID, chatID, sessionID string, isolated bool) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil
@@ -3311,6 +3315,7 @@ func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
 				return nil
 			}
 			bot.Chats[ci].SessionID = sessionID
+			bot.Chats[ci].CodexPrivate = isolated
 			// Once the fresh session has started and emitted its SessionID,
 			// the one-shot handover summary has been injected into turn 1.
 			bot.Chats[ci].HandoverSummary = ""
@@ -3443,6 +3448,10 @@ func (m *Manager) saveWorkerReport(bot *Bot, worker *BotWorker, msg *BotMessage)
 
 // SetWorkerSessionID persists the CLI agent session ID for a worktree worker.
 func (m *Manager) SetWorkerSessionID(botID, workerID, sessionID string) error {
+	return m.SetWorkerSession(botID, workerID, sessionID, false)
+}
+
+func (m *Manager) SetWorkerSession(botID, workerID, sessionID string, isolated bool) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil
@@ -3462,6 +3471,7 @@ func (m *Manager) SetWorkerSessionID(botID, workerID, sessionID string) error {
 				return nil
 			}
 			bot.Workers[wi].SessionID = sessionID
+			bot.Workers[wi].CodexPrivate = isolated
 			err := m.store.SaveBotWorkers(bot)
 			m.endEdit()
 			return err

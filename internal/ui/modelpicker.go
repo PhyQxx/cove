@@ -1213,6 +1213,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		ServiceTier:       src.ServiceTier,
 		ModelLabel:        src.ModelLabel,
 		SessionID:         src.SessionID,
+		CodexPrivate:      src.CodexPrivate,
 		ForkPending:       src.SessionID != "",
 		Mode:              src.Mode,
 		AvailableCommands: append([]agent.SlashCommand(nil), src.AvailableCommands...),
