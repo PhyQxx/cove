@@ -138,6 +138,34 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 	})
 }
 
+func renderBotRequestContext(pal components.Palette, b *bots.Bot, it bots.BotItem) {
+	for _, w := range b.Workers {
+		if it.WorkerID == "" || w.ID != it.WorkerID {
+			continue
+		}
+		if task := botWorkerTask(w); task != "" && task != it.Title {
+			preview := truncateRunes(strings.Join(strings.Fields(task), " "), 160)
+			ui.Text(preview).Tooltip(task).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(pal.Text))
+		}
+		var metadata []string
+		for _, value := range []string{w.RepoName, w.Branch} {
+			if value != "" {
+				metadata = append(metadata, value)
+			}
+		}
+		if w.StatsKnown {
+			metadata = append(metadata, fmt.Sprintf("+%d −%d", w.Added, w.Removed))
+		}
+		if len(metadata) > 0 {
+			ui.Text(strings.Join(metadata, " · ")).Style(s.Width(s.Fill), s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
+		}
+		break
+	}
+	if detail := strings.TrimSpace(it.Detail); detail != "" && detail != it.Title {
+		ui.Text(detail).Selectable().Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(pal.TextSecondary))
+	}
+}
+
 func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 	st := a.ensureBotsState()
 	mgr := a.ensureBotsManager()
@@ -170,7 +198,7 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 	} else {
 		for _, item := range needs {
 			it := item
-			components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
+			components.Card(pal).Key("insp-request-" + it.ID).Style(s.Padding(10, 12)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 						components.Badge(pal.WarningBg, pal.Warning, fmt.Sprintf("#%d · %s", it.Num, a.botItemKindLabel(it.Kind)))
@@ -197,6 +225,7 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 						})
 					})
 					ui.Text(it.Title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+					renderBotRequestContext(pal, b, it)
 					if it.Origin != "" {
 						ui.Text(it.Origin).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 					}

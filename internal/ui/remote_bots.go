@@ -2538,9 +2538,7 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 			components.Card(pal).Key("rb-item-" + it.ID).Style(s.Padding(10, 12)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 					ui.Text(it.Title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-					if strings.TrimSpace(it.Detail) != "" {
-						ui.Text(it.Detail).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					}
+					renderBotRequestContext(pal, b, it)
 					opts := it.Suggestions
 					if len(opts) == 0 {
 						opts = []string{"Approve", "Deny"}

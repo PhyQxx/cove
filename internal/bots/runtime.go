@@ -3377,35 +3377,68 @@ func (m *Manager) UpdateWorkerMessage(botID, workerID, msgID string, mutate func
 		m.endEdit()
 		return errors.New("bot not found")
 	}
-	found := false
+	var worker *BotWorker
+	var msg *BotMessage
 	for wi := range bot.Workers {
 		if bot.Workers[wi].ID != workerID {
 			continue
 		}
 		for mi := range bot.Workers[wi].Messages {
 			if bot.Workers[wi].Messages[mi].ID == msgID {
-				mutate(&bot.Workers[wi].Messages[mi])
-				m.trackLocalStreamLocked(msgID, bot.Workers[wi].Messages[mi].Streaming)
+				worker = &bot.Workers[wi]
+				msg = &worker.Messages[mi]
+				mutate(msg)
+				m.trackLocalStreamLocked(msgID, msg.Streaming)
 				bot.Workers[wi].UpdatedAt = time.Now().UTC()
-				found = true
 				break
 			}
 		}
 		break
 	}
-	if !found {
+	if msg == nil {
 		m.endEdit()
 		return errors.New("worker message not found")
 	}
 	var err error
 	if persist {
 		err = m.store.SaveBotWorkers(bot)
+		if err == nil && msg.Kind == "assistant" && !msg.Streaming {
+			err = m.saveWorkerReport(bot, worker, msg)
+		}
 	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
 	return err
+}
+
+// Called under the workspace edit lock. A final text cleanup can arrive after
+// the terminal event, so keep one parent-chat report per worker turn.
+func (m *Manager) saveWorkerReport(bot *Bot, worker *BotWorker, msg *BotMessage) error {
+	for i := range bot.Chats {
+		chat := &bot.Chats[i]
+		if chat.ID != worker.ChatID {
+			continue
+		}
+		id := "report-" + worker.ID + "-" + msg.ID
+		text := "Worker · " + worker.ID + "\n\n" + strings.TrimSpace(msg.Text)
+		for j := range chat.Messages {
+			report := &chat.Messages[j]
+			if report.ID == id {
+				report.Text, report.Failed = text, msg.Failed
+				return m.store.SaveBotChats(bot)
+			}
+		}
+		now := time.Now().UTC()
+		chat.Messages = append(chat.Messages, BotMessage{
+			ID: id, Kind: "assistant", BotID: bot.ID, WorkerRef: worker.ID,
+			Text: text, Failed: msg.Failed, CreatedAt: now,
+		})
+		chat.UpdatedAt = now
+		return m.store.SaveBotChats(bot)
+	}
+	return nil
 }
 
 // SetWorkerSessionID persists the CLI agent session ID for a worktree worker.
