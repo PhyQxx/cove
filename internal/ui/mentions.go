@@ -50,7 +50,7 @@ type mentionCatalog struct {
 }
 
 func newMentionMenu(draft *ui.Signal[string]) *mentionMenu {
-	return &mentionMenu{draft: draft, selected: ui.NewSignal(0), revision: ui.NewSignal(0), scroll: ui.NewScrollState()}
+	return &mentionMenu{draft: draft, text: draft.Peek(), selected: ui.NewSignal(0), revision: ui.NewSignal(0), scroll: ui.NewScrollState()}
 }
 
 func (m *mentionMenu) refresh() { m.revision.Set(m.revision.Peek() + 1) }
@@ -288,7 +288,9 @@ func (m *mentionMenu) render(a *App, pal components.Palette, pane *ChatPane, tab
 	if m.text != text {
 		m.text = text
 		m.dismissed = false
-		m.selected.Set(0)
+		if m.selected.Peek() != 0 {
+			m.selected.Set(0)
+		}
 		m.scroll.ScrollTo(0, 0)
 	}
 	if m.area == nil || m.dismissed || !strings.Contains(text, "@") || !m.area.Focused() || agent.IsGoalCommand(agent.Provider(provider), text) {

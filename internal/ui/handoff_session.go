@@ -2,8 +2,11 @@ package coveui
 
 import (
 	"crypto/rand"
+	"slices"
 	"strings"
 	"time"
+
+	"cove/internal/config"
 )
 
 func cloneHandoffFiles(th *Thread) []*DiffFile {
@@ -72,6 +75,12 @@ func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effor
 // The thread is Cove's timeline. The CLI session and its capabilities belong
 // only to the previous provider and cannot be resumed by the receiving one.
 func (a *App) switchAgent(t *Thread, h *handoffInput) {
+	if t.SessionID != "" && t.Provider != h.target {
+		old := config.AgentSession{Provider: string(t.Provider), SessionID: t.SessionID}
+		if !slices.Contains(t.PreviousSessions, old) {
+			t.PreviousSessions = append(t.PreviousSessions, old)
+		}
+	}
 	a.discardGoalControls(t, true)
 	t.resetAgentSession()
 	t.Provider, t.ModelID, t.Effort = h.target, h.model, h.effort

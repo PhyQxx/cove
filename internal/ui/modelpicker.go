@@ -127,6 +127,10 @@ func (a *App) syncBlankAgent(tab *ChatTab) modelOption {
 			return opt
 		}
 	}
+	// History excerpts must never follow an automatic provider fallback.
+	if tab.history != nil && tab.NewProvider != "" {
+		return modelOption{Provider: tab.NewProvider}
+	}
 	opt := a.preferredAgent(agents)
 	if opt.Provider != tab.NewProvider {
 		// Model IDs and permission modes belong to the selected provider.
@@ -388,7 +392,10 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				ui.ScrollView().Key("simple-picker-scroll").Style(s.MaxHeight(196), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						if a.SimplePicker.Kind == "repo" {
-							curIdx := tab.NewRepoIdx % len(a.Repos)
+							curIdx := -1
+							if a.resolveHistoryRepo(tab) {
+								curIdx = tab.NewRepoIdx % len(a.Repos)
+							}
 							for i, r := range a.Repos {
 								idx := i
 								repo := r
@@ -408,8 +415,9 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 								}
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
-									tab.NewRepoIdx = idx
-									pickedRepo := a.Repos[idx]
+									pickedRepo := repo
+									tab.NewRepoIdx = a.repoIndexByID(pickedRepo.ID)
+									tab.bindHistoryRepo(pickedRepo)
 									if !pickedRepo.supportsWorktrees() {
 										tab.NewBranchIdx = 0
 										if tab.NewSessionMode != NewSessionQuick {
@@ -449,6 +457,9 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 							return
 						}
 
+						if !a.resolveHistoryRepo(tab) {
+							return
+						}
 						repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
 						if a.SimplePicker.Kind == "worktree" {
 							opts := a.existingWorktreesForRepo(repo.ID)
@@ -762,6 +773,9 @@ func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curPro
 	a.closeTabContextMenu()
 	a.closeQuotaPopover()
 	a.SimplePicker.Open = false
+	if isBlank && tab.history != nil && !a.canSelectAgent(curProv) {
+		curProv = a.preferredAgent(a.selectableAgents()).Provider
+	}
 	a.ModelPicker = ModelPickerState{
 		Open:       true,
 		PaneID:     pane.ID,

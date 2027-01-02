@@ -1338,77 +1338,82 @@ func (a *App) newDesktopMemoryExecutor() bots.AgentExecutor {
 			Ephemeral:    true,
 			NoTools:      true,
 		}
-		var outMu sync.Mutex
-		var outBuf agent.FinalTextCollector
-		var lastErr string
-		var outcome agent.TurnOutcome
-		var handleRef *agent.RunHandle
-		handleReady := make(chan struct{})
-		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
-			outMu.Lock()
-			defer outMu.Unlock()
-			switch ev.Kind {
-			case agent.EventQuestions:
-				if ev.QuestionRequest != nil {
-					ev.QuestionRequest.Reply(nil)
-				}
-			case agent.EventApproval:
-				if apID := strings.TrimSpace(ev.ApprovalID); apID != "" {
-					go func(id string) {
-						<-handleReady
-						if handleRef != nil {
-							handleRef.ResolveApproval(id, agent.ApprovalDeny)
-						}
-					}(apID)
-				}
-			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
-				outBuf.Apply(ev)
-			case agent.EventError:
-				msg := strings.TrimSpace(ev.Err)
-				if msg == "" {
-					msg = strings.TrimSpace(ev.Text)
-				}
-				if msg != "" {
-					lastErr = msg
-				} else if lastErr == "" {
-					lastErr = "agent error"
-				}
-				if ev.Outcome != "" {
-					outcome = ev.Outcome
-				}
-			case agent.EventDone, agent.EventTurnCompleted:
-				if ev.Outcome != "" {
-					outcome = ev.Outcome
-				}
-			}
-		})
-		if err != nil {
-			close(handleReady)
-			return "", err
-		}
-		handleRef = handle
-		close(handleReady)
-		defer handle.Cancel()
-		select {
-		case <-handle.Done():
-		case <-ctx.Done():
-			handle.Cancel()
-			<-handle.Done()
-			return "", ctx.Err()
-		}
-		outMu.Lock()
-		text := strings.TrimSpace(outBuf.String())
-		errStr := lastErr
-		doneOutcome := outcome
-		outMu.Unlock()
-		if errStr != "" {
-			return "", fmt.Errorf("%s", errStr)
-		}
-		if doneOutcome != "" {
-			return "", fmt.Errorf("memory upkeep %s", doneOutcome)
-		}
-		return text, nil
+		return runTextTask(ctx, a.Runner, req)
 	}
+}
+
+// runTextTask collects a single final answer without dispatching a workspace turn.
+func runTextTask(ctx context.Context, runner agent.Runner, req agent.RunRequest) (string, error) {
+	var outMu sync.Mutex
+	var outBuf agent.FinalTextCollector
+	var lastErr string
+	var outcome agent.TurnOutcome
+	var handleRef *agent.RunHandle
+	handleReady := make(chan struct{})
+	handle, err := runner.Start(ctx, req, func(ev agent.Event) {
+		outMu.Lock()
+		defer outMu.Unlock()
+		switch ev.Kind {
+		case agent.EventQuestions:
+			if ev.QuestionRequest != nil {
+				ev.QuestionRequest.Reply(nil)
+			}
+		case agent.EventApproval:
+			if apID := strings.TrimSpace(ev.ApprovalID); apID != "" {
+				go func(id string) {
+					<-handleReady
+					if handleRef != nil {
+						handleRef.ResolveApproval(id, agent.ApprovalDeny)
+					}
+				}(apID)
+			}
+		case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
+			outBuf.Apply(ev)
+		case agent.EventError:
+			msg := strings.TrimSpace(ev.Err)
+			if msg == "" {
+				msg = strings.TrimSpace(ev.Text)
+			}
+			if msg != "" {
+				lastErr = msg
+			} else if lastErr == "" {
+				lastErr = "agent error"
+			}
+			if ev.Outcome != "" {
+				outcome = ev.Outcome
+			}
+		case agent.EventDone, agent.EventTurnCompleted:
+			if ev.Outcome != "" {
+				outcome = ev.Outcome
+			}
+		}
+	})
+	if err != nil {
+		close(handleReady)
+		return "", err
+	}
+	handleRef = handle
+	close(handleReady)
+	defer handle.Cancel()
+	select {
+	case <-handle.Done():
+	case <-ctx.Done():
+		handle.Cancel()
+		<-handle.Done()
+		return "", ctx.Err()
+	}
+	outMu.Lock()
+	text := strings.TrimSpace(outBuf.String())
+	errStr := lastErr
+	doneOutcome := outcome
+	outMu.Unlock()
+	if errStr != "" {
+		return "", fmt.Errorf("%s", errStr)
+	}
+	if doneOutcome != "" {
+		return "", fmt.Errorf("text request %s", doneOutcome)
+	}
+	return text, nil
 }
 
 type botApprovalTarget struct {

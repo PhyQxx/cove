@@ -32,7 +32,7 @@ func TestRemoteCrossHostTabsFilesPRReviewAgentsAndInbox(t *testing.T) {
 
 			var fileSaved, reviewSaved, prRefreshed atomic.Bool
 			var currentFile = "package main\n"
-			var notes []config.SavedReviewNote
+			var savedNote atomic.Pointer[config.SavedReviewNote]
 
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +86,10 @@ func TestRemoteCrossHostTabsFilesPRReviewAgentsAndInbox(t *testing.T) {
 				<-r.Context().Done()
 			})
 			mux.HandleFunc("GET /api/v1/threads/rth-1", func(w http.ResponseWriter, r *http.Request) {
+				var notes []config.SavedReviewNote
+				if n := savedNote.Load(); n != nil {
+					notes = []config.SavedReviewNote{*n}
+				}
 				json.NewEncoder(w).Encode(core.Thread{
 					ID: "rth-1", RepoID: "repo-1", RepoName: "cove-demo", Title: "Remote feature",
 					Branch: "feat/remote", Provider: "codex", Model: "GPT-5", ModelID: "gpt-5",
@@ -133,9 +137,9 @@ func TestRemoteCrossHostTabsFilesPRReviewAgentsAndInbox(t *testing.T) {
 				var n config.SavedReviewNote
 				_ = json.NewDecoder(r.Body).Decode(&n)
 				n.ID = "rn-1"
-				notes = append(notes, n)
+				savedNote.Store(&n)
 				reviewSaved.Store(true)
-				json.NewEncoder(w).Encode(map[string]any{"notes": notes})
+				json.NewEncoder(w).Encode(map[string]any{"notes": []config.SavedReviewNote{n}})
 			})
 			mux.HandleFunc("GET /api/v1/threads/rth-1/pr", func(w http.ResponseWriter, r *http.Request) {
 				prRefreshed.Store(true)
@@ -217,12 +221,13 @@ func TestRemoteCrossHostTabsFilesPRReviewAgentsAndInbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			frameUntil(t, tester, "remote file opened", func() bool { return rw.openFile["rth-1"] != nil })
-			rw.fileDraft["rth-1"].Set("package main\n// edited remotely\n")
+			const edited = "package main\n// edited remotely\n"
+			rw.fileDraft["rth-1"].Set(edited)
 			tester.Frame()
 			if err := tester.Click(app.t("remote.saveFile")); err != nil {
 				t.Fatal(err)
 			}
-			frameUntil(t, tester, "remote file saved", func() bool { return fileSaved.Load() })
+			frameUntil(t, tester, "remote file PUT received", func() bool { return fileSaved.Load() })
 
 			// Switch to PR / CI tab.
 			if err := tester.Click(app.t("remote.tabPR")); err != nil {
@@ -234,12 +239,22 @@ func TestRemoteCrossHostTabsFilesPRReviewAgentsAndInbox(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "crosshost-pr-"+tc.name+".png"), tester.Image())
 			}
 
+			// The host can receive the PUT before its response reaches the UI.
+			// A PR read may already have completed while writes are still busy.
+			frameUntil(t, tester, "file save acknowledged before review", func() bool {
+				file := rw.openFile["rth-1"]
+				return rw.writable() && file != nil && file.Content == edited
+			})
 			// Verify review note creation via API helper.
 			rw.upsertReviewNote("rth-1", config.SavedReviewNote{
 				Text:   "Check error return",
 				Anchor: config.SavedReviewAnchor{Path: "main.go", Start: 1, End: 1},
 			})
-			frameUntil(t, tester, "review note saved", func() bool { return reviewSaved.Load() })
+			frameUntil(t, tester, "review note saved", func() bool {
+				th := rw.details["rth-1"]
+				return reviewSaved.Load() && rw.writable() && th != nil && len(th.ReviewNotes) == 1 &&
+					th.ReviewNotes[0].ID == "rn-1" && th.ReviewNotes[0].Text == "Check error return"
+			})
 
 			// Open Remote Agents page.
 			if err := tester.Click(app.t("agents.title")); err != nil {

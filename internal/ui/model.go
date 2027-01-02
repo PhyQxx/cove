@@ -490,6 +490,8 @@ type Thread struct {
 	checkingDir bool
 
 	HandoffSource          string
+	HistoryPinned          bool
+	PreviousSessions       []config.AgentSession
 	HandoffGoal            string
 	cacheGeneration        string
 	Unread                 bool

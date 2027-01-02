@@ -103,6 +103,7 @@ type ChatTab struct {
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
 	NewSessionMode   NewSessionMode
 	NewPrompt        string
+	history          *historySummary
 	blankModeSig     *ui.Signal[int]
 	tasksOpen        *ui.Signal[bool]
 	taskOutputOpen   *ui.Signal[string]
@@ -370,6 +371,10 @@ func (p *ChatPane) currentTab() *ChatTab {
 
 // A name chosen on a blank tab belongs to the session once the first prompt is sent.
 func (tab *ChatTab) bindThread(th *Thread) {
+	if tab.history != nil && tab.history.sourceID != "" {
+		th.HandoffSource = tab.history.sourceID
+	}
+	tab.history = nil
 	tab.ThreadID = th.ID
 	th.CustomTitle = tab.CustomTitle
 	tab.CustomTitle = ""
@@ -606,6 +611,7 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	}
 	a.closeTransientMenus()
 	prevThreadID := a.ActiveThreadID
+	p.Tabs[tabIdx].cancelHistorySummary()
 	p.removeTab(tabIdx)
 	if len(p.Tabs) == 0 {
 		if len(a.Panes) > 1 {
@@ -638,6 +644,8 @@ func (a *App) closeOtherTabs(p *ChatPane, keepIdx int) {
 				newActive = len(remaining)
 			}
 			remaining = append(remaining, tab)
+		} else {
+			tab.cancelHistorySummary()
 		}
 	}
 	p.Tabs = remaining

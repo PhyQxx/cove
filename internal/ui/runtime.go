@@ -836,6 +836,16 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		RemoteSlug:    info.RemoteSlug,
 		IsDemo:        false,
 	}
+	// Prepending a project shifts the picker index of every open local draft.
+	if len(a.Repos) > 0 {
+		for _, pane := range a.Panes {
+			for _, tab := range pane.Tabs {
+				if tab.ThreadID == "" && tab.HostURL == "" && tab.NewRepoIdx >= 0 {
+					tab.NewRepoIdx++
+				}
+			}
+		}
+	}
 	a.Repos = append([]Repo{repo}, a.Repos...)
 	a.track("repo_added")
 	if allDemo {

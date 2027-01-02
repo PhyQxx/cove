@@ -128,6 +128,7 @@ func (a *App) ensureSignals() {
 		return
 	}
 	a.sig.inited = true
+	a.archive.init()
 
 	a.sig.activePage = ui.NewSignal(a.activePage)
 	a.sig.screenRev = ui.NewSignal(0)

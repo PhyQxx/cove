@@ -163,6 +163,12 @@ type SavedGoal struct {
 	LastCheck       string `json:"lastCheck,omitempty"`
 }
 
+// Previous CLI sessions can be looked up, but are never resumed by a different provider.
+type AgentSession struct {
+	Provider  string `json:"provider"`
+	SessionID string `json:"session_id"`
+}
+
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
@@ -185,6 +191,8 @@ type SavedThread struct {
 	ModelLabel       string            `json:"model_label"`
 	ImportedDir      *string           `json:"imported_dir,omitempty"`
 	SessionID        string            `json:"session_id,omitempty"`
+	HistoryPinned    bool              `json:"history_pinned,omitempty"`
+	PreviousSessions []AgentSession    `json:"previous_sessions,omitempty"`
 	CodexPrivate     bool              `json:"codex_private,omitempty"`
 	ContextCarryover bool              `json:"context_carryover,omitempty"`
 	AnalyticsDay     string            `json:"analytics_day,omitempty"`

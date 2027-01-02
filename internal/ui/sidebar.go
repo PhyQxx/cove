@@ -224,16 +224,23 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 			r.sidebar(pal)
 			return
 		}
-		a.sidebarActions(pal, a.sig.searchQuery, a.sig.statusFilter, func() bool { return false }, func() { a.addLocalRepoDialog(); a.Sync() })
+		ui.Effect(a.refreshArchive)
+		ui.DynamicOn(a.archive.open.Get, func(open bool) {
+			if open {
+				a.renderArchive(pal)
+				return
+			}
+			a.sidebarActions(pal, a.sig.searchQuery, a.sig.statusFilter, func() bool { return false }, func() { a.addLocalRepoDialog(); a.Sync() })
 
-		var snap sidebarSnapshot
-		ui.List(func() []sidebarRow {
-			rows, nextSnap := a.buildSidebarRows(pal)
-			snap = nextSnap
-			return rows
-		}, func(row sidebarRow) string { return row.key }, func(row sidebarRow, _ ui.ListRow) {
-			a.drawSidebarRow(pal, row, &snap)
-		}).EstimatedRowHeight(32).Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, 8, 12, 8)).Key("sidebar-list")
+			var snap sidebarSnapshot
+			ui.List(func() []sidebarRow {
+				rows, nextSnap := a.buildSidebarRows(pal)
+				snap = nextSnap
+				return rows
+			}, func(row sidebarRow) string { return row.key }, func(row sidebarRow, _ ui.ListRow) {
+				a.drawSidebarRow(pal, row, &snap)
+			}).EstimatedRowHeight(32).Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, 8, 12, 8)).Key("sidebar-list")
+		})
 
 		ui.Dynamic(func() {
 			a.sig.sidebarRev.Get()
@@ -287,6 +294,11 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Dynamic(func() {
 					a.sig.sidebarRev.Get()
+					label := a.t("archive.title")
+					components.IconButton(pal, label, icons.schedule, a.archive.open.Get()).Tooltip(label).Key("archive-toggle").OnClick(func() {
+						a.archive.selected.Set("")
+						a.archive.open.Set(!a.archive.open.Peek())
+					})
 					if a.Runner == nil {
 						components.GhostButton(pal, a.t("sidebar.simulateHook"), nil, pal.TextMuted, false).OnClick(func() {
 							a.simulateBackgroundHook()
