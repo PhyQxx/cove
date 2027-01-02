@@ -67,6 +67,7 @@ type appSignals struct {
 	backgroundRuns    *ui.Signal[bool]
 	preventSleep      *ui.Signal[bool]
 	inputPredictions  *ui.Signal[bool]
+	localTitles       *ui.Signal[bool]
 	analyticsOn       *ui.Signal[bool]
 	autoUpdateOn      *ui.Signal[bool]
 	mobileSyncOn      *ui.Signal[bool]
@@ -173,6 +174,7 @@ func (a *App) ensureSignals() {
 	a.sig.backgroundRuns = ui.NewSignal(a.BackgroundRuns)
 	a.sig.preventSleep = ui.NewSignal(a.PreventSleep)
 	a.sig.inputPredictions = ui.NewSignal(a.InputPredictions)
+	a.sig.localTitles = ui.NewSignal(a.LocalTitles)
 	a.sig.analyticsOn = ui.NewSignal(!a.analytics.disabled)
 	a.sig.autoUpdateOn = ui.NewSignal(!a.DisableAutoUpdate)
 	a.sig.mobileSyncOn = ui.NewSignal(a.MobileSyncEnabled && a.RemoteRunning())
@@ -604,6 +606,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.backgroundRuns, a.BackgroundRuns)
 	setIfDiff(a.sig.preventSleep, a.PreventSleep)
 	setIfDiff(a.sig.inputPredictions, a.InputPredictions)
+	setIfDiff(a.sig.localTitles, a.LocalTitles)
 	setIfDiff(a.sig.analyticsOn, !a.analytics.disabled)
 	setIfDiff(a.sig.autoUpdateOn, !a.DisableAutoUpdate)
 	setIfDiff(a.sig.mobileSyncOn, a.MobileSyncEnabled && a.RemoteRunning())

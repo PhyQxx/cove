@@ -181,6 +181,7 @@ type App struct {
 	BackgroundRuns            bool
 	PreventSleep              bool
 	InputPredictions          bool
+	LocalTitles               bool
 	MobileSyncEnabled         bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
@@ -479,6 +480,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.BackgroundRuns = p.BackgroundRuns == nil || *p.BackgroundRuns
 	a.setPreventSleep(p.PreventSleep)
 	a.InputPredictions = p.InputPredictions
+	a.LocalTitles = p.LocalTitles
 	a.analytics.disabled = p.DisableAnalytics
 	a.syncAnalytics()
 	a.MobileSyncEnabled = p.MobileSyncOn()
@@ -799,6 +801,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			seenThreadIDs[thID] = true
 			th := &Thread{
 				ID:               thID,
+				createdAt:        st.CreatedAt,
 				RepoID:           st.RepoID,
 				Title:            st.Title,
 				CustomTitle:      st.CustomTitle,
@@ -837,6 +840,10 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ExternalUpdatedAt: st.ExternalUpdatedAt,
 				ExternalMsgCount:  st.ExternalMsgCount,
 			}
+			if st.PromptTitle {
+				th.localTitleBase = st.Title
+				th.firstPromptLabel = st.FirstPromptLabel
+			}
 			if st.TUIStartedAt != "" {
 				if ts, err := time.Parse(time.RFC3339Nano, st.TUIStartedAt); err == nil {
 					th.tuiStartedAt = ts
@@ -855,6 +862,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 			}
 			a.Threads = append(a.Threads, th)
+			a.refreshLocalTitle(th)
 		}
 		if p.ChatLayout == nil {
 			a.resetChatPanes()
@@ -1440,6 +1448,9 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ID:               th.ID,
 			RepoID:           th.RepoID,
 			Title:            th.Title,
+			PromptTitle:      th.Title != "" && th.Title == th.localTitleBase,
+			FirstPromptLabel: th.firstPromptLabel,
+			CreatedAt:        th.creationTime(),
 			CustomTitle:      th.CustomTitle,
 			Branch:           th.Branch,
 			BaseBranch:       th.BaseBranch,
@@ -1555,6 +1566,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		BackgroundRuns:              &backgroundRuns,
 		PreventSleep:                a.PreventSleep,
 		InputPredictions:            a.InputPredictions,
+		LocalTitles:                 a.LocalTitles,
 		DisableAnalytics:            a.analytics.disabled,
 		MobileSyncEnabled:           &mobileSyncOn,
 		MobileSyncNetwork:           a.MobileSyncNetwork,
@@ -3321,6 +3333,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 			}
 			nextReply := &Message{ID: a.nextID("msg-a"), CreatedAt: time.Now(), ThinkingLive: true}
 			t.Messages = append(t.Messages, userMessage, nextReply)
+			a.refreshLocalTitle(t)
 			t.runningMessage = nextReply
 			t.Status = StatusRunning
 		} else if idx := slices.Index(t.Messages, liveMsg); idx >= 0 {
@@ -3471,6 +3484,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		}
 	}
 	t.Messages = append(t.Messages, user)
+	a.refreshLocalTitle(t)
 	if tab != nil {
 		tab.ForceScrollBottom = true
 	} else {
@@ -3780,6 +3794,7 @@ func (a *App) startThreadInTab(pane *ChatPane, tab *ChatTab) {
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
+		a.refreshLocalTitle(th)
 		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
@@ -3874,6 +3889,7 @@ func (a *App) startThreadInTab(pane *ChatPane, tab *ChatTab) {
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
+		a.refreshLocalTitle(th)
 		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
@@ -3948,6 +3964,7 @@ func (a *App) startThreadInTab(pane *ChatPane, tab *ChatTab) {
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
+		a.refreshLocalTitle(th)
 		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
@@ -3998,6 +4015,7 @@ func (a *App) startThreadInTab(pane *ChatPane, tab *ChatTab) {
 			},
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
+		a.refreshLocalTitle(th)
 		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
@@ -4065,6 +4083,7 @@ func (a *App) startThreadInTab(pane *ChatPane, tab *ChatTab) {
 	}
 
 	a.Threads = append([]*Thread{th}, a.Threads...)
+	a.refreshLocalTitle(th)
 	tab.bindThread(th)
 	tab.NewPrompt = ""
 	tab.Attachments = nil
@@ -4413,6 +4432,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 			IsDemo:       repo.IsDemo,
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
+		a.refreshLocalTitle(th)
 		pane := a.focusedPane()
 		a.openThreadInPane(pane, th.ID)
 		if openInTUI {
@@ -4468,6 +4488,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		IsDemo:       repo.IsDemo,
 	}
 	a.Threads = append([]*Thread{th}, a.Threads...)
+	a.refreshLocalTitle(th)
 	pane := a.focusedPane()
 	a.openThreadInPane(pane, th.ID)
 	if openInTUI {

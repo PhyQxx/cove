@@ -804,6 +804,8 @@
   "settings.back": "Retour",
   "settings.searchPlaceholder": "Rechercher dans les paramètres",
   "settings.chat.subtitle": "Personnalisez la saisie des messages et le contenu affiché dans les réponses de l’agent.",
+  "settings.chat.localTitles": "Titres de session hors ligne",
+  "settings.chat.localTitlesDesc": "Génère les titres localement à partir de vos messages et numérote les doublons par espace de travail. Les titres manuels sont conservés. Aucun appel au modèle.",
   "settings.chat.predictions": "Saisie prédictive",
   "settings.chat.predictionsDesc": "Appuyez sur Tab pour accepter une suggestion dans Codex ou Claude Code. Codex envoie une requête supplémentaire au modèle.",
   "settings.chat.showHookOutput": "Afficher la sortie des hooks",

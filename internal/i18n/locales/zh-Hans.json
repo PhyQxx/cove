@@ -804,6 +804,8 @@
   "settings.back": "返回",
   "settings.searchPlaceholder": "搜索设置",
   "settings.chat.subtitle": "设置消息输入方式和 Agent 回复中显示的内容。",
+  "settings.chat.localTitles": "离线会话命名",
+  "settings.chat.localTitlesDesc": "根据用户消息在本机提取主题，给同一工作区的同名会话编号。保留手动标题，不调用模型。",
   "settings.chat.predictions": "输入预测",
   "settings.chat.predictionsDesc": "在 Codex 或 Claude Code 对话中按 Tab 采纳建议。Codex 会额外调用一次模型。",
   "settings.chat.showHookOutput": "显示 Hook 输出",

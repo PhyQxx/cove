@@ -179,6 +179,9 @@ type SavedThread struct {
 	ID               string            `json:"id"`
 	RepoID           string            `json:"repo_id,omitempty"`
 	Title            string            `json:"title"`
+	CreatedAt        time.Time         `json:"created_at,omitzero"`
+	FirstPromptLabel string            `json:"first_prompt_label,omitempty"`
+	PromptTitle      bool              `json:"prompt_title,omitempty"` // Title was derived from the original prompt, which may no longer be saved.
 	CustomTitle      string            `json:"custom_title,omitempty"`
 	Branch           string            `json:"branch,omitempty"`
 	BaseBranch       string            `json:"base_branch,omitempty"`
@@ -321,6 +324,7 @@ type Preferences struct {
 	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
 	PreventSleep      bool              `json:"prevent_sleep,omitempty"`
 	InputPredictions  bool              `json:"input_predictions,omitempty"`
+	LocalTitles       bool              `json:"local_titles,omitempty"`
 	DisableAnalytics  bool              `json:"disable_analytics,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:

@@ -1886,13 +1886,27 @@ func (a *App) renderSettingsChat(pal components.Palette, q string) bool {
 
 	showPredictions := matchesQuery(q, predTitle, predDesc, "predictions", a.t("settings.nav.chat"))
 	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat", "reply", "钩子", "输出", "对话")
-	if !showPredictions && !sSh {
+	title, desc := a.t("settings.chat.localTitles"), a.t("settings.chat.localTitlesDesc")
+	showTitles := matchesQuery(q, title, desc, "titles", a.t("settings.nav.chat"))
+	if !showPredictions && !showTitles && !sSh {
 		return false
 	}
 
 	ui.Column().Key("sec-chat").Style(s.Width(s.Fill)).Children(func() {
 		renderSettingsSectionHeader(pal, a.t("settings.nav.chat"), a.t("settings.chat.subtitle"))
 
+		if showTitles {
+			components.SettingRow(pal, title, desc, func() {
+				components.Switch(pal, "set-local-titles", a.sig.localTitles, title, func(on bool) {
+					a.LocalTitles = on
+					for _, th := range a.Threads {
+						a.refreshLocalTitle(th)
+					}
+					a.savePreferences()
+					a.Sync()
+				})
+			})
+		}
 		if showPredictions {
 			components.SettingRow(pal, predTitle, predDesc, func() {
 				components.Switch(pal, "set-predictions", a.sig.inputPredictions, predTitle, func(on bool) {

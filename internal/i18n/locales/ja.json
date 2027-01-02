@@ -804,6 +804,8 @@
   "settings.back": "戻る",
   "settings.searchPlaceholder": "設定を検索",
   "settings.chat.subtitle": "メッセージの入力方法と Agent の返信に表示する内容を設定します。",
+  "settings.chat.localTitles": "オフラインのセッション名",
+  "settings.chat.localTitlesDesc": "メッセージから端末上で名前を付け、同じワークスペース内の同名セッションに番号を付けます。手動の名前を優先し、モデルは呼び出しません。",
   "settings.chat.predictions": "入力予測",
   "settings.chat.predictionsDesc": "Codex または Claude Code で Tab キーを押すと候補を入力できます。Codex はモデルを追加で 1 回呼び出します。",
   "settings.chat.showHookOutput": "Hook 出力を表示",

@@ -804,6 +804,8 @@
   "settings.back": "뒤로",
   "settings.searchPlaceholder": "설정 검색",
   "settings.chat.subtitle": "메시지 입력 방식과 Agent 응답에 표시할 내용을 설정합니다.",
+  "settings.chat.localTitles": "오프라인 세션 제목",
+  "settings.chat.localTitlesDesc": "기기에서 사용자 메시지로 제목을 만들고 작업 공간별로 같은 제목에 번호를 붙입니다. 직접 입력한 제목은 유지하며 모델을 호출하지 않습니다.",
   "settings.chat.predictions": "입력 예측",
   "settings.chat.predictionsDesc": "Codex 또는 Claude Code에서 Tab 키로 제안을 적용합니다. Codex는 모델을 한 번 더 호출합니다.",
   "settings.chat.showHookOutput": "Hook 출력 표시",

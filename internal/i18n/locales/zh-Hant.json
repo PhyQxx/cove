@@ -804,6 +804,8 @@
   "settings.back": "返回",
   "settings.searchPlaceholder": "搜尋設定",
   "settings.chat.subtitle": "設定訊息輸入方式和 Agent 回覆中顯示的內容。",
+  "settings.chat.localTitles": "離線工作階段命名",
+  "settings.chat.localTitlesDesc": "在本機從使用者訊息擷取主題，為同一工作區的同名工作階段編號。保留手動標題，不呼叫模型。",
   "settings.chat.predictions": "輸入預測",
   "settings.chat.predictionsDesc": "在 Codex 或 Claude Code 對話中按 Tab 採用建議。Codex 會額外呼叫一次模型。",
   "settings.chat.showHookOutput": "顯示 Hook 輸出",

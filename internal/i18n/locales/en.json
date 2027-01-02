@@ -804,6 +804,8 @@
   "settings.back": "Back",
   "settings.searchPlaceholder": "Search settings",
   "settings.chat.subtitle": "Choose how you compose messages and what appears in agent replies.",
+  "settings.chat.localTitles": "Offline session titles",
+  "settings.chat.localTitlesDesc": "Use local rules to name sessions from your messages and number duplicate titles per workspace. Manual titles are preserved. No model requests.",
   "settings.chat.predictions": "Input predictions",
   "settings.chat.predictionsDesc": "Press Tab to accept a suggestion in Codex or Claude Code. Codex makes an extra model request.",
   "settings.chat.showHookOutput": "Show hook output",

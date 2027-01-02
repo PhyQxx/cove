@@ -804,6 +804,8 @@
   "settings.back": "Zurück",
   "settings.searchPlaceholder": "Einstellungen durchsuchen",
   "settings.chat.subtitle": "Lege fest, wie du Nachrichten verfasst und was in Agent-Antworten angezeigt wird.",
+  "settings.chat.localTitles": "Sitzungstitel offline erstellen",
+  "settings.chat.localTitlesDesc": "Titel lokal aus deinen Nachrichten ableiten und gleiche Titel pro Arbeitsbereich nummerieren. Manuelle Titel bleiben erhalten. Keine Modellanfragen.",
   "settings.chat.predictions": "Eingabevorschläge",
   "settings.chat.predictionsDesc": "Mit Tab Vorschläge in Codex oder Claude Code übernehmen. Codex sendet eine zusätzliche Modellanfrage.",
   "settings.chat.showHookOutput": "Hook-Ausgabe anzeigen",

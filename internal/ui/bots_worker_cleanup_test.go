@@ -98,9 +98,14 @@ func TestBotsWorkerMissingStatusAndRemoveFlow(t *testing.T) {
 			a.bots.inspectorOpen = true
 			a.bots.inspectorTab.Set(botInspDiff)
 
-			// Background reconciliation triggered by openBotWorker / Bots page should
-			// update status from "waiting" to "missing" off the UI thread.
-			frameUntil(t, tt, "missing worktree reconciled", func() bool {
+			// ReconcileWorkers releases the manager lock before it posts the UI
+			// update. The manager can already say "missing" while the last frame
+			// still shows "waiting". Wait for reconciliation and the rendered pill.
+			missing := a.t("bots.workerStatus.missing")
+			frameUntil(t, tt, "worker status pill "+missing, func() bool {
+				if a.bots.reconcilingWorkers.Load() || !tt.HasExactText(missing) {
+					return false
+				}
 				cur := mgr.BotByID(bot.ID)
 				if cur == nil {
 					return false
@@ -115,8 +120,8 @@ func TestBotsWorkerMissingStatusAndRemoveFlow(t *testing.T) {
 			tt.Frame()
 
 			texts := strings.Join(tt.Texts(), "\n")
-			if !strings.Contains(texts, a.t("bots.workerStatus.missing")) {
-				t.Fatalf("expected worker status pill %q in UI, got:\n%s", a.t("bots.workerStatus.missing"), texts)
+			if !strings.Contains(texts, missing) {
+				t.Fatalf("expected worker status pill %q in UI, got:\n%s", missing, texts)
 			}
 			if !strings.Contains(texts, a.t("bots.workerMissingShort")) {
 				t.Fatalf("expected sidebar missing badge %q in UI, got:\n%s", a.t("bots.workerMissingShort"), texts)
