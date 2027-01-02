@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"cove/internal/agent"
-	"cove/internal/components"
 	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
@@ -79,7 +78,7 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			}
 			click(app.t("sidebar.toggleProjectsSection"))
 			click(app.t("sidebar.filterWaiting"))
-			rows, _ := app.buildSidebarRows(components.NewPalette(tc.theme == 2))
+			rows, _ := app.buildSidebarRows(app.workspaceLabels())
 			if len(rows) != 1 || rows[0].id != "Projects" || rows[0].count != 1 {
 				t.Error("expected only the collapsed Projects section with one waiting project")
 			}
@@ -264,7 +263,7 @@ func TestSidebarPinProject(t *testing.T) {
 			// Collapsing Pinned hides pinned projects and surfaces unread threads inside them.
 			app.setThreadUnread(app.threadByID("th-1"), true)
 			click(secPinned)
-			rows, snap := app.buildSidebarRows(components.NewPalette(app.ThemeMode == 2))
+			rows, snap := app.buildSidebarRows(app.workspaceLabels())
 			for _, row := range rows {
 				if row.key == "repo-c" || row.key == "sess-th-1" || row.key == "pin-th-pin" {
 					t.Fatalf("collapsing Pinned section should hide %q", row.key)

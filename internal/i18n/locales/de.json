@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "Führe deinen lokalen Agenten direkt in diesem Verzeichnis ohne Git aus",
   "blank.titleMultiRepo": "Multi-Repo-Arbeitsbereich starten",
   "blank.subtitleMultiRepo": "Arbeite über alle {count} Git-Repositories in diesem Ordner mit vereinter Diff-Ansicht",
-  "blank.placeholderFolder": "Beschreibe eine Aufgabe für {folder}…",
+  "blank.placeholderFolder": "Beschreibe eine Aufgabe…",
   "blank.startFolder": "Im Ordner starten",
   "blank.folderPill": "Lokaler Ordner",
   "chat.composerPlaceholderFolder": "Nachricht an den Agenten in diesem Ordner senden oder Änderungen anfordern…",

@@ -392,6 +392,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				ui.ScrollView().Key("simple-picker-scroll").Style(s.MaxHeight(196), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						if a.SimplePicker.Kind == "repo" {
+							labels := a.workspaceLabels()
 							curIdx := -1
 							if a.resolveHistoryRepo(tab) {
 								curIdx = tab.NewRepoIdx % len(a.Repos)
@@ -399,6 +400,9 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 							for i, r := range a.Repos {
 								idx := i
 								repo := r
+								if label := labels[r.ID]; label != "" {
+									repo.Name = label
+								}
 								selected := idx == curIdx
 								rowAttrs := []s.Attr{
 									s.Width(s.Fill),
@@ -414,8 +418,8 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								} else {
 									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 								}
-								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
-									pickedRepo := repo
+								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Tooltip(repo.Path).Style(rowAttrs...).OnClick(func() {
+									pickedRepo := r
 									tab.NewRepoIdx = a.repoIndexByID(pickedRepo.ID)
 									tab.bindHistoryRepo(pickedRepo)
 									if !pickedRepo.supportsWorktrees() {

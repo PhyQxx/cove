@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "Exécutez votre agent local directement dans ce répertoire sans Git",
   "blank.titleMultiRepo": "Démarrer une session multi-dépôts",
   "blank.subtitleMultiRepo": "Travaillez sur les {count} dépôts Git de ce dossier avec suivi unifié des diffs",
-  "blank.placeholderFolder": "Décrivez une tâche à exécuter dans {folder}…",
+  "blank.placeholderFolder": "Décrivez une tâche…",
   "blank.startFolder": "Démarrer dans le dossier",
   "blank.folderPill": "Dossier local",
   "chat.composerPlaceholderFolder": "Envoyez un message à l’agent dans ce dossier ou demandez des modifications…",

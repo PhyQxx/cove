@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "Git を使わずにこのディレクトリ内で直接エージェントを実行します",
   "blank.titleMultiRepo": "マルチリポジトリワークスペースで開始",
   "blank.subtitleMultiRepo": "このフォルダ内の {count} 個の Git リポジトリを横断して実行し、差分をまとめて表示します",
-  "blank.placeholderFolder": "{folder} で実行するタスクを入力…",
+  "blank.placeholderFolder": "タスクの内容を入力…",
   "blank.startFolder": "フォルダで開始",
   "blank.folderPill": "ローカルフォルダ",
   "chat.composerPlaceholderFolder": "このフォルダのエージェントにメッセージを送信…",

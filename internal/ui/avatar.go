@@ -82,13 +82,13 @@ func (a *App) renderRepoAvatar(repo Repo, folderColor s.Color) {
 	})
 }
 
-func (a *App) renderRepoMenuButton(pal components.Palette, repo Repo, header ui.Element) {
-	btn := ui.ButtonBase().Key("repo-options-"+repo.ID).
-		Label(a.tf("sidebar.repoOptions", map[string]any{"name": repo.Name})).
+func (a *App) renderRepoMenuButton(pal components.Palette, repoID string, header ui.Element, label func() string) {
+	btn := ui.ButtonBase().Key("repo-options-"+repoID).
+		Label(label).
 		Style(s.Width(18), s.Height(18), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
 			s.Cursor(s.CursorPointer), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Focused(s.Opacity(1)),
 			s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)), components.HoverTransition).
-		OnClick(func() { a.openRepoMenu(repo.ID, header.Bounds()) })
+		OnClick(func() { a.openRepoMenu(repoID, header.Bounds()) })
 	btn.Children(func() { ui.Icon(icons.ellipsis).Style(s.FontSize(13), s.TextColor(pal.TextMuted)) })
 }
 

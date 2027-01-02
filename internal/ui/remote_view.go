@@ -607,7 +607,7 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 				case NewSessionMainRepo:
 					if activeRepo != nil {
 						if activeRepo.NonGit {
-							return a.tf("blank.placeholderFolder", map[string]any{"folder": activeRepo.Name})
+							return a.t("blank.placeholderFolder")
 						}
 						return a.tf("blank.placeholderMainRepo", map[string]any{"repo": activeRepo.Name})
 					}

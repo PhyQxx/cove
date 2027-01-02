@@ -68,6 +68,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 	var items []paletteItem
 
 	// 1. Sessions & Worktrees
+	labels := a.workspaceLabels()
 	repoByID := make(map[string]*Repo, len(a.Repos))
 	for i := range a.Repos {
 		repoByID[a.Repos[i].ID] = &a.Repos[i]
@@ -76,9 +77,12 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 	for _, th := range a.Threads {
 		thread := th
 		repo := repoByID[thread.RepoID]
-		repoName := ""
+		repoName, storedName := "", ""
 		if repo != nil {
-			repoName = repo.Name
+			repoName, storedName = repo.Name, repo.Name
+			if label := labels[repo.ID]; label != "" {
+				repoName = label
+			}
 		}
 		title, _ := sessionDisplayLabel(thread, thread.shortBranch())
 		sub := thread.shortBranch()
@@ -100,7 +104,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		} else if repoName != "" {
 			sub = repoName + " · " + sub
 		}
-		if !match(title, thread.Title, thread.Branch, repoName, string(thread.Provider), thread.ModelLabel) {
+		if !match(title, thread.Title, thread.Branch, repoName, storedName, string(thread.Provider), thread.ModelLabel) {
 			continue
 		}
 		items = append(items, paletteItem{

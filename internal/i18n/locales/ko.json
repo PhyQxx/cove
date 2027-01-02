@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "Git 없이 이 디렉터리에서 직접 로컬 에이전트를 실행합니다",
   "blank.titleMultiRepo": "멀티 저장소 워크스페이스 세션 시작",
   "blank.subtitleMultiRepo": "이 폴더 안의 {count}개 Git 저장소를 아우르며 통합 Diff 추적과 함께 실행합니다",
-  "blank.placeholderFolder": "{folder}에서 실행할 작업을 입력하세요…",
+  "blank.placeholderFolder": "작업 내용을 입력하세요…",
   "blank.startFolder": "폴더에서 시작",
   "blank.folderPill": "로컬 폴더",
   "chat.composerPlaceholderFolder": "이 폴더의 에이전트에게 메시지를 보내거나 변경을 요청하세요…",

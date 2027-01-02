@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "直接在该目录中运行本机 Agent，无需初始化 Git 仓库",
   "blank.titleMultiRepo": "在多仓库工作区中开始对话",
   "blank.subtitleMultiRepo": "在父目录中跨 {count} 个子 Git 仓库运行 Agent，Diff 面板聚合显示所有变更",
-  "blank.placeholderFolder": "输入任务描述，将在 {folder} 中直接运行…",
+  "blank.placeholderFolder": "描述你想完成的任务…",
   "blank.startFolder": "在此目录启动",
   "blank.folderPill": "普通目录",
   "chat.composerPlaceholderFolder": "向当前目录中的 Agent 发送消息，或描述下一步修改…",

@@ -167,12 +167,12 @@ func (a *App) setRepoSessionsCollapsed(repoID string, collapsed bool) {
 	a.markSidebar()
 }
 
-func sidebarDisclosureButton(pal components.Palette, key, label string, collapsed bool, onClick func()) {
+func sidebarDisclosureButton[V ui.StringValue](pal components.Palette, key string, label V, collapsed bool, onClick func()) {
 	icon := icons.chevronsIn
 	if collapsed {
 		icon = icons.chevronsOut
 	}
-	components.IconButton(pal, label, icon, false).Key(key).Tooltip(label).
+	components.IconButton(pal, "", icon, false).Key(key).Label(label).Tooltip(label).
 		Style(s.Width(18), s.Height(18), s.Radius(5)).OnClick(onClick)
 }
 
@@ -242,10 +242,15 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 				}
 				return a.sidebarNumbers()
 			}, maps.Equal[map[*Thread]string, map[*Thread]string])
+			names := ui.NewMemoFunc(func() map[string]string {
+				a.sig.sidebarRev.Get()
+				return a.workspaceLabels()
+			}, maps.Equal[map[string]string, map[string]string])
 			var snap sidebarSnapshot
 			ui.List(func() []sidebarRow {
-				rows, nextSnap := a.buildSidebarRows(pal)
+				rows, nextSnap := a.buildSidebarRows(names.Get())
 				snap = nextSnap
+				snap.names = names
 				snap.numbers = numbers
 				return rows
 			}, func(row sidebarRow) string { return row.key }, func(row sidebarRow, _ ui.ListRow) {
@@ -404,6 +409,7 @@ type sidebarRow struct {
 }
 
 type sidebarProject struct {
+	name                             string
 	matched                          []*Thread
 	hasMatch                         bool // Collapsed sections track their threads at section level only.
 	hasSessions, hasExpandedWorktree bool
@@ -411,6 +417,7 @@ type sidebarProject struct {
 
 type sidebarSnapshot struct {
 	numbers        *ui.Memo[map[*Thread]string]
+	names          *ui.Memo[map[string]string]
 	activeID       string
 	sectionThreads map[string][]*Thread
 	projectsByRepo map[string]*sidebarProject
@@ -430,7 +437,7 @@ func (a *App) togglePinRepo(id string) {
 	}
 }
 
-func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSnapshot) {
+func (a *App) buildSidebarRows(labels map[string]string) ([]sidebarRow, sidebarSnapshot) {
 	a.sig.sidebarRev.Get()
 	q := strings.ToLower(strings.TrimSpace(a.sig.searchQuery.Get()))
 	statusFilter := a.sig.statusFilter.Get()
@@ -446,7 +453,10 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 	byRepo := make(map[string]*sidebarProject, len(a.Repos))
 	reposByID := make(map[string]Repo, len(a.Repos))
 	for _, repo := range a.Repos {
-		byRepo[repo.ID] = &sidebarProject{}
+		byRepo[repo.ID] = &sidebarProject{name: repo.Name}
+		if label := labels[repo.ID]; label != "" {
+			repo.Name = label
+		}
 		reposByID[repo.ID] = repo
 	}
 	for _, th := range a.Threads {
@@ -493,7 +503,8 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 
 	// New chat tabs store indexes into a.Repos, so partition without reordering a.Repos.
 	var pinnedRepos, unpinnedRepos []Repo
-	for _, repo := range a.Repos {
+	for _, original := range a.Repos {
+		repo := reposByID[original.ID]
 		if statusFilter != 0 && !byRepo[repo.ID].hasMatch {
 			continue
 		}
@@ -603,7 +614,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 				key:           "repo-" + repo.ID,
 				kind:          sidebarRowRepo,
 				repoID:        repo.ID,
-				repoName:      repo.Name,
+				repoName:      project.name,
 				avatarPath:    repo.AvatarPath,
 				pinned:        repo.Pinned,
 				nonGit:        repo.NonGit,
@@ -855,7 +866,7 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 4), s.Gap(2)).Children(func() {
-			a.renderRepoHeader(pal, repo, project, row.groupCount, row.active, row.collapsed, row.searching)
+			a.renderRepoHeader(pal, repo, snap.names, project, row.groupCount, row.active, row.collapsed, row.searching)
 			if !row.collapsed && row.groupCount == 0 {
 				emptyKey := "sidebar.noMatches"
 				if !row.searching {
@@ -965,15 +976,18 @@ func sidebarRail(pal components.Palette, left, gap float32, first, last, active 
 	})
 }
 
-func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sidebarProject, groupCount int, repoContainsActive, repoCollapsed, searching bool) {
+func (a *App) renderRepoHeader(pal components.Palette, repo Repo, names *ui.Memo[map[string]string], project *sidebarProject, groupCount int, repoContainsActive, repoCollapsed, searching bool) {
 	repoUnread := ui.NewMemo(func() bool {
 		return repoCollapsed && slices.ContainsFunc(project.matched, (*Thread).watchUnread)
 	})
+	name := ui.NewMemo(func() string {
+		return firstNonEmpty(names.Get()[repo.ID], project.name)
+	})
 	repoLabel := func() string {
 		if repoUnread.Get() {
-			return a.tf("sidebar.unreadSession", map[string]any{"title": repo.Name})
+			return a.tf("sidebar.unreadSession", map[string]any{"title": name.Get()})
 		}
-		return repo.Name
+		return name.Get()
 	}
 
 	// Keep click/pointer handlers on the outer ui.Row (without RoleButton) so the
@@ -982,7 +996,6 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 	c := ui.Current()
 	repoDropOver := ui.NewSignal(false)
 	repoTarget := MoveSessionTarget{Kind: MoveTargetMainRepo, RepoID: repo.ID}
-	repoHint := a.tf("moveSession.dropMainRepo", map[string]any{"repo": repo.Name})
 	repoExpandKey := "repo-" + repo.ID
 	repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Label(repoLabel).Focusable().Style(
 		s.Width(s.Fill),
@@ -1007,6 +1020,7 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 		a.markSidebar()
 	}).OnDragOver(func(payload sessionDragPayload, over bool) {
 		accept := over && a.canDropSessionOnTarget(payload, repoTarget)
+		repoHint := a.tf("moveSession.dropMainRepo", map[string]any{"repo": name.Get()})
 		repoDropOver.Set(accept)
 		if accept {
 			a.setDragHoverHint(repoHint)
@@ -1029,6 +1043,7 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 			a.moveThread(th, repoTarget)
 		}
 	})
+	repoHdr.Tooltip(repo.Path)
 	repoHdr.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 1 {
 			a.openRepoMenu(repo.ID, repoHdr.Bounds())
@@ -1050,20 +1065,23 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 			}
 			a.renderRepoAvatar(repo, folderCol)
 			if repoCollapsed {
-				ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, project.matched, repo.Name, false) })
+				ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, project.matched, name.Get(), false) })
 			}
 			ui.Show(repoUnread, func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 			})
-			ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+			ui.Text(name.Get).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 			if repo.Pinned {
 				ui.Icon(icons.pin).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.NoShrink(true))
 			}
 		})
 		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			a.renderRepoMenuButton(pal, repo, repoHdr)
+			actionLabel := func(key string) func() string {
+				return func() string { return a.tf(key, map[string]any{"name": name.Get()}) }
+			}
+			a.renderRepoMenuButton(pal, repo.ID, repoHdr, actionLabel("sidebar.repoOptions"))
 			refBtn := ui.ButtonBase().Key("sync-repo-"+repo.ID).
-				Label(a.tf("sidebar.syncRepo", map[string]any{"name": repo.Name})).
+				Label(actionLabel("sidebar.syncRepo")).
 				Style(
 					s.Width(18),
 					s.Height(18),
@@ -1101,7 +1119,7 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 				rmAttrs = append(rmAttrs, s.Width(18), s.Height(18), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)))
 			}
 			rmBtn := ui.ButtonBase().Key(rmKey).
-				Label(a.tf("sidebar.removeRepo", map[string]any{"name": repo.Name})).
+				Label(actionLabel("sidebar.removeRepo")).
 				Style(rmAttrs...).
 				OnClick(func() {
 					if rmArmed {
@@ -1126,15 +1144,15 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 				if collapsed {
 					labelKey = "sidebar.expandRepoSessions"
 				}
-				label := a.tf(labelKey, map[string]any{"name": repo.Name})
+				label := actionLabel(labelKey)
 				sidebarDisclosureButton(pal, "repo-disclosure-"+repo.ID, label, collapsed, func() {
 					a.setRepoSessionsCollapsed(repo.ID, !collapsed)
 				})
 			}
 
-			addWtLbl := a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})
+			addWtLbl := actionLabel("sidebar.newWorktreeInRepo")
 			if !repo.supportsWorktrees() {
-				addWtLbl = a.tf("sidebar.newSessionInFolder", map[string]any{"name": repo.Name})
+				addWtLbl = actionLabel("sidebar.newSessionInFolder")
 			}
 			addWtBtn := ui.ButtonBase().Key("add-wt-"+repo.ID).
 				Label(addWtLbl).

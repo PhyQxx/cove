@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "Ejecuta tu agente local directamente en este directorio sin Git",
   "blank.titleMultiRepo": "Iniciar sesión en espacio multirepositorio",
   "blank.subtitleMultiRepo": "Trabaja en los {count} repositorios Git de esta carpeta con diffs unificados",
-  "blank.placeholderFolder": "Describe una tarea para ejecutar en {folder}…",
+  "blank.placeholderFolder": "Describe una tarea…",
   "blank.startFolder": "Iniciar en carpeta",
   "blank.folderPill": "Carpeta local",
   "chat.composerPlaceholderFolder": "Envía un mensaje al agente en esta carpeta o pide cambios…",

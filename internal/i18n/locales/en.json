@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "Run your local coding agent directly inside this directory without Git",
   "blank.titleMultiRepo": "Start a multi-repo workspace session",
   "blank.subtitleMultiRepo": "Run across all {count} Git repositories in this folder with unified diff tracking",
-  "blank.placeholderFolder": "Describe a task to run in {folder}…",
+  "blank.placeholderFolder": "Describe a task…",
   "blank.startFolder": "Start in folder",
   "blank.folderPill": "Local folder",
   "chat.composerPlaceholderFolder": "Message the agent in this folder, or request changes…",

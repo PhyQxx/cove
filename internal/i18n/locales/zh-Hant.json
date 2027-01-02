@@ -1188,7 +1188,7 @@
   "blank.subtitleFolder": "直接在該資料夾中執行本機 Agent，無需 Git 儲存庫",
   "blank.titleMultiRepo": "在多儲存庫工作區中開始對話",
   "blank.subtitleMultiRepo": "在父資料夾中跨 {count} 個子 Git 儲存庫執行 Agent，Diff 面板彙整所有變更",
-  "blank.placeholderFolder": "輸入任務描述，將在 {folder} 中直接執行…",
+  "blank.placeholderFolder": "描述你想完成的任務…",
   "blank.startFolder": "在此資料夾啟動",
   "blank.folderPill": "本機資料夾",
   "chat.composerPlaceholderFolder": "向此資料夾中的 Agent 傳送訊息，或描述下一步修改…",
