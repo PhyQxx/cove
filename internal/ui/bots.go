@@ -2204,7 +2204,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							a.sig.botsRev.Get()
 							_ = a.sig.locale.Get()
 							if a.isBotRunActive(a.botRunKey(botViewChat, botID+":"+chatID)) {
-								return a.t("chat.composerPlaceholderRunning")
+								return a.runningComposerSteerHint()
 							}
 							name := b.Name
 							if curBot, _ := lookupBotChat(); curBot != nil {
@@ -3531,7 +3531,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							a.sig.botsRev.Get()
 							_ = a.sig.locale.Get()
 							if a.isBotRunActive(a.botRunKey(botViewWorker, workerID)) {
-								return a.t("chat.composerPlaceholderRunning")
+								return a.runningComposerSteerHint()
 							}
 							return a.tf("bots.workerPlaceholder", map[string]any{"id": workerID})
 						}).
@@ -3857,7 +3857,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							_ = a.sig.locale.Get()
 							curGrp, _ := lookupGroup()
 							if a.isBotGroupActive(curGrp) {
-								return a.t("chat.composerPlaceholderRunning")
+								return a.runningComposerSteerHint()
 							}
 							name := g.Name
 							if curGrp != nil {

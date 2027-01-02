@@ -1921,7 +1921,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 						rb.rev.Get()
 						_ = a.sig.locale.Get()
 						if rb.isRunActive(chatRunKey) {
-							return a.t("chat.composerPlaceholderRunning")
+							return a.runningComposerSteerHint()
 						}
 						b, _ := lookup()
 						name := ""
@@ -2258,7 +2258,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 						rb.rev.Get()
 						_ = a.sig.locale.Get()
 						if rb.isRunActive(wkRunKey) {
-							return a.t("chat.composerPlaceholderRunning")
+							return a.runningComposerSteerHint()
 						}
 						return a.tf("bots.workerPlaceholder", map[string]any{"id": workerID})
 					}).Lines(2, 4).
@@ -2359,7 +2359,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 						rb.rev.Get()
 						_ = a.sig.locale.Get()
 						if rb.isGroupActive(groupID) {
-							return a.t("chat.composerPlaceholderRunning")
+							return a.runningComposerSteerHint()
 						}
 						name := ""
 						if g := rb.groupByID(groupID); g != nil {

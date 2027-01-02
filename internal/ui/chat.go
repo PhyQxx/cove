@@ -2004,10 +2004,10 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 							key string
 							lbl string
 						}{
-							{"⌘K", a.t("chat.emptyHintCmdK")},
-							{"⌃`", a.t("chat.emptyHintTerm")},
-							{"⌘D", a.t("chat.emptyHintDiff")},
-							{"⌘↵", a.t("chat.emptyHintNewline")},
+							{desktopKeyLabel("⌘K"), a.t("chat.emptyHintCmdK")},
+							{desktopKeyLabel("⌃`"), a.t("chat.emptyHintTerm")},
+							{desktopKeyLabel("⌘D"), a.t("chat.emptyHintDiff")},
+							{desktopKeyLabel("⌘↵"), a.t("chat.emptyHintNewline")},
 						}
 						for _, h := range hints {
 							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
@@ -4440,6 +4440,12 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 	})
 }
 
+func (a *App) runningComposerSteerHint() string {
+	return a.tf("chat.composerPlaceholderRunningSteer", map[string]any{
+		"shortcut": ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyEnter),
+	})
+}
+
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
 	composerSig := tab.ensureComposerSig()
@@ -4563,7 +4569,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							switch {
 							case func() bool { r, _ := threadActiveRun(t); return r && !t.monitoringTasks() }():
-								return a.t("chat.composerPlaceholderRunning")
+								return a.runningComposerSteerHint()
 							case t.isQuickChat():
 								return a.t("chat.composerPlaceholderQuick")
 							case t.isMainRepo():

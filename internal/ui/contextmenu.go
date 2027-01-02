@@ -161,7 +161,7 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 
 				components.MenuDivider(pal)
 
-				components.MenuItem(pal, "menu-close", icons.closeX, a.t("menu.close"), "⌘W", hideSub).OnClick(func() {
+				components.MenuItem(pal, "menu-close", icons.closeX, a.t("menu.close"), desktopKeyLabel("⌘W"), hideSub).OnClick(func() {
 					a.closeTab(pane, tabIdx)
 					a.closeTabContextMenu()
 					a.markPanes()
@@ -177,7 +177,7 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 
 				components.MenuDivider(pal)
 
-				components.MenuItem(pal, "menu-rename", icons.edit, a.t("menu.rename"), "⌘R", hideSub).OnClick(func() {
+				components.MenuItem(pal, "menu-rename", icons.edit, a.t("menu.rename"), desktopKeyLabel("⌘R"), hideSub).OnClick(func() {
 					a.startRenameTab(locale, pane, tab)
 					a.markOverlays()
 				})
@@ -814,7 +814,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						ui.Icon(icons.terminal).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
 						ui.Text(a.t("newWorktree.openTUI")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					})
-					ui.Text("⌘↵").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					ui.Text(desktopKeyLabel("⌘↵")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 
 				chatBtn := ui.ButtonBase().Key("nw-open-chat").

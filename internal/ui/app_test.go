@@ -4253,6 +4253,45 @@ func waitTurnStart(t *testing.T, tester *ui.Tester, ch <-chan *controllableTurn)
 	return <-ch
 }
 
+func TestDesktopKeyLabels(t *testing.T) {
+	for before, want := range map[string]string{
+		"⌘K": "Ctrl+K", "⌘↵": "Ctrl+Enter", "⌘+ / ⌘- / ⌘0": "Ctrl++ / Ctrl+- / Ctrl+0",
+		"⌃`": "Ctrl+`", "⌘\\": "Ctrl+\\",
+	} {
+		if ui.Cmd != ui.Ctrl {
+			want = before
+		}
+		if got := desktopKeyLabel(before); got != want {
+			t.Errorf("desktopKeyLabel(%q) = %q, want %q", before, got, want)
+		}
+	}
+	for _, locale := range i18n.Supported {
+		app := &App{LocaleOverride: locale}
+		for _, key := range []string{"settings.appearance.fontSizeDesc", "bots.toggleInspector", "chat.hideTray"} {
+			if got := app.t(key); ui.Cmd == ui.Ctrl && (strings.ContainsAny(got, "⌘⌃") || !strings.Contains(got, "Ctrl+")) {
+				t.Errorf("%s %s: %q", locale, key, got)
+			}
+		}
+	}
+}
+
+func TestRunningComposerSteerHint(t *testing.T) {
+	shortcut := ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyEnter)
+	if runtime.GOOS == "windows" && shortcut != "Ctrl+Shift+Enter" {
+		t.Fatalf("unexpected Windows shortcut %q", shortcut)
+	}
+	for _, locale := range i18n.Supported {
+		app := &App{LocaleOverride: locale}
+		if got := app.runningComposerSteerHint(); strings.Count(got, shortcut) != 1 {
+			t.Errorf("%s: expected shortcut %q in %q", locale, shortcut, got)
+		}
+		// The remote workspace composer only handles Enter to queue.
+		if got := app.t("chat.composerPlaceholderRunning"); strings.Contains(got, shortcut) || strings.Contains(got, "⌘") {
+			t.Errorf("%s: unexpected shortcut in queue-only hint %q", locale, got)
+		}
+	}
+}
+
 func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}

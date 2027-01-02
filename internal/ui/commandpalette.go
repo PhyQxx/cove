@@ -132,7 +132,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-new-chat",
 			labelKey: "cmdPalette.newChat",
-			shortcut: "⌘T",
+			shortcut: desktopKeyLabel("⌘T"),
 			icon:     icons.plus,
 			run: func() {
 				if a.ShowSettings {
@@ -173,7 +173,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-toggle-sidebar",
 			labelKey: "cmdPalette.toggleSidebar",
-			shortcut: "⌘B",
+			shortcut: desktopKeyLabel("⌘B"),
 			icon:     icons.panelLeft,
 			run: func() {
 				if a.ShowSettings {
@@ -185,7 +185,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-toggle-diff",
 			labelKey: "cmdPalette.toggleDiff",
-			shortcut: "⌘D",
+			shortcut: desktopKeyLabel("⌘D"),
 			icon:     icons.fileDiff,
 			run: func() {
 				if a.ShowSettings {
@@ -197,7 +197,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-toggle-split",
 			labelKey: "cmdPalette.toggleSplit",
-			shortcut: "⌘\\",
+			shortcut: desktopKeyLabel("⌘\\"),
 			icon:     icons.split,
 			run: func() {
 				if a.ShowSettings {
@@ -210,7 +210,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-toggle-term",
 			labelKey: "cmdPalette.toggleTerminal",
-			shortcut: "⌃`",
+			shortcut: desktopKeyLabel("⌃`"),
 			icon:     icons.terminal,
 			run: func() {
 				if a.ShowSettings {
@@ -287,7 +287,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-font-size-inc",
 			labelKey: "cmdPalette.fontSizeIncrease",
-			shortcut: "⌘+",
+			shortcut: desktopKeyLabel("⌘+"),
 			icon:     icons.plus,
 			run: func() {
 				a.AdjustFontSize(1)
@@ -296,7 +296,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-font-size-dec",
 			labelKey: "cmdPalette.fontSizeDecrease",
-			shortcut: "⌘-",
+			shortcut: desktopKeyLabel("⌘-"),
 			icon:     icons.minus,
 			run: func() {
 				a.AdjustFontSize(-1)
@@ -305,7 +305,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-font-size-reset",
 			labelKey: "cmdPalette.fontSizeReset",
-			shortcut: "⌘0",
+			shortcut: desktopKeyLabel("⌘0"),
 			icon:     icons.refresh,
 			run: func() {
 				a.ResetFontSize()
@@ -340,7 +340,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-open-settings",
 			labelKey: "cmdPalette.openSettings",
-			shortcut: "⌘,",
+			shortcut: desktopKeyLabel("⌘,"),
 			icon:     icons.settings,
 			run: func() {
 				a.OpenSettings()

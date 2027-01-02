@@ -1823,7 +1823,7 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 				components.GhostButton(pal, a.t("bots.modal.templatesBtn"), icons.sparkles, pal.Text, false).Key("create-bot-open-tpls").OnClick(func() {
 					a.openBotTemplatesModal()
 				})
-				components.PrimaryKeycapButton(pal, a.t("bots.modal.createBtn"), "⌘↵", a.t("bots.modal.createBtn")).Key("create-bot-confirm").OnClick(submitCreate)
+				components.PrimaryKeycapButton(pal, a.t("bots.modal.createBtn"), desktopKeyLabel("⌘↵"), a.t("bots.modal.createBtn")).Key("create-bot-confirm").OnClick(submitCreate)
 			})
 		})
 	})

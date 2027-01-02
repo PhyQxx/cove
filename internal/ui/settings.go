@@ -129,7 +129,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 								ui.Text("×").Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							})
 						}, func() {
-							components.Keycap(pal, "⌘K", false)
+							components.Keycap(pal, desktopKeyLabel("⌘K"), false)
 						})
 					})
 				})

@@ -1799,7 +1799,12 @@ func (a *App) toast(msg string) {
 }
 
 func (a *App) t(key string) string {
-	return i18n.T(a.lang(), key)
+	label := i18n.T(a.lang(), key)
+	switch key {
+	case "settings.appearance.fontSizeDesc", "bots.toggleInspector", "chat.hideTray":
+		return desktopKeyLabel(label)
+	}
+	return label
 }
 
 func (a *App) tf(key string, args map[string]any) string {
