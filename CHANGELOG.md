@@ -4,6 +4,17 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.61.0 (2027-01-02)
+
+Changes since `v0.60.0`.
+
+- feat(desktop): show readable labels for UUID workspace folders (#456)
+- feat(desktop): offer offline session titles and number duplicate sidebar labels (#460)
+- feat(desktop): browse local history and continue in an editable draft (#459)
+- fix(desktop): show platform shortcuts in composers, menus and settings (#458)
+- fix(i18n): localize DSH balances in desktop quota views (#454)
+- feat(codex): add a setting to isolate Cove session history (#452)
+
 ## v0.60.0 (2027-01-01)
 
 Changes since `v0.59.2`.
