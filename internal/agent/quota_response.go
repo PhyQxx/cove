@@ -14,9 +14,11 @@ import (
 )
 
 type Quota struct {
-	Plan    string
-	Windows []QuotaWindow
-	Details []string
+	Plan               string
+	Windows            []QuotaWindow
+	Details            []string
+	Balances           []string // Decimal amounts with optional currency, without a localized label.
+	BalanceUnavailable bool
 }
 
 type QuotaWindow struct {
@@ -46,8 +48,12 @@ func (q *Quota) addWindow(name string, minutes int, percent *float64, reset time
 	}
 }
 
+func (q Quota) HasUsage() bool {
+	return len(q.Windows) > 0 || len(q.Details) > 0 || len(q.Balances) > 0 || q.BalanceUnavailable
+}
+
 func (q Quota) reading() (Quota, error) {
-	if len(q.Windows) == 0 && len(q.Details) == 0 {
+	if !q.HasUsage() {
 		return Quota{}, ErrQuotaUnavailable
 	}
 	return q, nil

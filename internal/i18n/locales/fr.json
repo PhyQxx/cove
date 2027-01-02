@@ -66,6 +66,8 @@
   "quota.refresh": "Actualiser l’utilisation",
   "quota.loading": "Vérification de l’utilisation…",
   "quota.unavailable": "Utilisation indisponible",
+  "quota.balance": "Solde : {amount}",
+  "quota.balanceUnavailable": "Solde indisponible",
   "quota.keychainLocked": "Identifiants dans le trousseau système",
   "quota.noPlan": "Aucun Coding Plan actif",
   "quota.failed": "Impossible d’actualiser l’utilisation",

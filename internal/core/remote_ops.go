@@ -18,6 +18,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 const (
@@ -685,6 +686,22 @@ type HostQuotaTarget struct {
 	CLI      agent.CLIStatus
 }
 
+// QuotaDetails formats cached balance values in the requested locale and
+// preserves free-form details supplied by other providers.
+func QuotaDetails(q agent.Quota, locale string) []string {
+	if len(q.Balances) == 0 && !q.BalanceUnavailable {
+		return q.Details
+	}
+	lines := slices.Clone(q.Details)
+	for _, amount := range q.Balances {
+		lines = append(lines, i18n.Tf(locale, "quota.balance", map[string]any{"amount": amount}))
+	}
+	if q.BalanceUnavailable {
+		lines = append(lines, i18n.T(locale, "quota.balanceUnavailable"))
+	}
+	return lines
+}
+
 // CollectHostQuotas probes each target concurrently while preserving input order.
 // CLI-based quota probes (such as Grok, Antigravity, and Hermes) can take >8s, so
 // each probe gets the same 32s budget as desktop quota polling instead of running
@@ -721,8 +738,9 @@ func CollectHostQuotas(ctx context.Context, targets []HostQuotaTarget, read func
 					if !w.ResetsAt.IsZero() {
 						entry.ResetText = w.ResetsAt.Local().Format("15:04")
 					}
-				} else if len(q.Details) > 0 {
-					entry.Summary = strings.Join(q.Details, " · ")
+				} else {
+					// Keep the existing English summary for remote clients.
+					entry.Summary = strings.Join(QuotaDetails(q, "en"), " · ")
 				}
 			}
 			out[idx] = entry

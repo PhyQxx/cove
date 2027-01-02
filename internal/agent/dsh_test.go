@@ -302,14 +302,30 @@ func TestProbeACPModelsForDSH(t *testing.T) {
 	}
 }
 
+func TestDSHQuotaBalanceValues(t *testing.T) {
+	q, err := parseDSHQuota([]byte(`{"is_available":false,"balance_infos":[
+		{"currency":" usd ","total_balance":"0.00"},
+		{"currency":"CNY","total_balance":"-1.20"},
+		{"total_balance":" 3.400 "},
+		{"currency":"USD","total_balance":" "}
+	]}`))
+	if err != nil || q.BalanceUnavailable || !slices.Equal(q.Balances, []string{"0.00 USD", "-1.20 CNY", "3.400"}) {
+		t.Fatalf("balances = %+v, err = %v", q, err)
+	}
+	q, err = parseDSHQuota([]byte(`{"is_available":false}`))
+	if err != nil || !q.BalanceUnavailable || len(q.Balances) != 0 {
+		t.Fatalf("unavailable balance = %+v, err = %v", q, err)
+	}
+}
+
 func TestDSHQuotaParsingAndCredentials(t *testing.T) {
 	payload := `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"100.00","granted_balance":"10.00","topped_up_balance":"90.00"}]}`
 	q, err := parseDSHQuota([]byte(payload))
 	if err != nil {
 		t.Fatalf("parseDSHQuota: %v", err)
 	}
-	if len(q.Details) == 0 || !strings.Contains(q.Details[0], "100.00") || !strings.Contains(q.Details[0], "CNY") {
-		t.Fatalf("Details = %+v", q.Details)
+	if !slices.Equal(q.Balances, []string{"100.00 CNY"}) {
+		t.Fatalf("Balances = %+v", q.Balances)
 	}
 
 	home := t.TempDir()
@@ -343,7 +359,7 @@ func TestDSHQuotaParsingAndCredentials(t *testing.T) {
 	if gotHost != "api.deepseek.com" || gotAuth != "Bearer sk-ds-synthetic" {
 		t.Fatalf("request host=%q auth=%q, want api.deepseek.com / Bearer sk-ds-synthetic", gotHost, gotAuth)
 	}
-	if len(got.Details) == 0 {
+	if !slices.Equal(got.Balances, q.Balances) {
 		t.Fatalf("got quota = %+v", got)
 	}
 }

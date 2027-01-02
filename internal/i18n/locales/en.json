@@ -66,6 +66,8 @@
   "quota.refresh": "Refresh usage",
   "quota.loading": "Checking usage…",
   "quota.unavailable": "Usage unavailable",
+  "quota.balance": "Balance: {amount}",
+  "quota.balanceUnavailable": "Balance unavailable",
   "quota.keychainLocked": "Credentials locked in OS keychain",
   "quota.noPlan": "No active Coding Plan",
   "quota.failed": "Could not refresh usage",

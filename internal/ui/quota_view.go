@@ -8,6 +8,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/core"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -113,7 +114,7 @@ func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {
 				ui.Text(a.tf("quota.remaining", map[string]any{"percent": max(0, 100-int(math.Round(used)))})).Style(s.TextColor(color), s.FontSize(11), s.NoShrink(true))
 			}
 		})
-		if installed && entry != nil && (len(entry.reading.Windows) > 0 || len(entry.reading.Details) > 0) {
+		if installed && entry != nil && entry.reading.HasUsage() {
 			components.Divider(pal)
 			a.renderQuotaReading(pal, entry.reading)
 		}
@@ -186,7 +187,7 @@ func (a *App) renderQuotaReading(pal components.Palette, reading agent.Quota) {
 	for i, window := range reading.Windows {
 		a.renderQuotaWindow(pal, strconv.Itoa(i), window)
 	}
-	for i, detail := range reading.Details {
+	for i, detail := range core.QuotaDetails(reading, a.lang()) {
 		ui.Text(detail).Key("quota-detail-"+strconv.Itoa(i)).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 	}
 }

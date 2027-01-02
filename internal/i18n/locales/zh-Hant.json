@@ -66,6 +66,8 @@
   "quota.refresh": "重新整理額度",
   "quota.loading": "正在查詢額度…",
   "quota.unavailable": "目前無可用額度",
+  "quota.balance": "餘額：{amount}",
+  "quota.balanceUnavailable": "餘額暫時無法取得",
   "quota.keychainLocked": "憑證存於系統鑰匙圈，無法讀取",
   "quota.noPlan": "無可用 Coding Plan 方案",
   "quota.failed": "無法重新整理額度",

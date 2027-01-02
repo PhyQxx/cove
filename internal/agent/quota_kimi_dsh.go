@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -400,13 +399,10 @@ func parseDSHQuota(data []byte) (Quota, error) {
 			continue
 		}
 		if cur != "" {
-			q.Details = append(q.Details, fmt.Sprintf("Balance: %s %s", bal, cur))
-		} else {
-			q.Details = append(q.Details, "Balance: "+bal)
+			bal += " " + cur
 		}
+		q.Balances = append(q.Balances, bal)
 	}
-	if len(q.Details) == 0 && reply.IsAvailable != nil && !*reply.IsAvailable {
-		q.Details = append(q.Details, "Balance unavailable")
-	}
+	q.BalanceUnavailable = len(q.Balances) == 0 && reply.IsAvailable != nil && !*reply.IsAvailable
 	return q.reading()
 }

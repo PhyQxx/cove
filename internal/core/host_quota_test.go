@@ -45,7 +45,7 @@ func TestCollectHostQuotasRunsConcurrentlyPreservesOrderAndBudget(t *testing.T) 
 		case agent.ProviderGrok:
 			return agent.Quota{}, agent.ErrQuotaUnavailable
 		case agent.ProviderDSH:
-			return agent.Quota{Details: []string{"Balance: 10.00 USD"}}, nil
+			return agent.Quota{Balances: []string{"10.00 USD"}}, nil
 		default:
 			return agent.Quota{}, errors.New("unexpected provider")
 		}

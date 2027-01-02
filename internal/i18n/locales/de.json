@@ -66,6 +66,8 @@
   "quota.refresh": "Nutzung aktualisieren",
   "quota.loading": "Nutzung wird abgefragt…",
   "quota.unavailable": "Nutzung nicht verfügbar",
+  "quota.balance": "Guthaben: {amount}",
+  "quota.balanceUnavailable": "Guthaben nicht verfügbar",
   "quota.keychainLocked": "Zugangsdaten im System-Schlüsselbund",
   "quota.noPlan": "Kein aktiver Coding Plan",
   "quota.failed": "Nutzung konnte nicht aktualisiert werden",
